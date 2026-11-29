@@ -1,4 +1,4 @@
-"""Print every global a .pt checkpoint references, without unpickling it."""
+"""Imprime cada global que referencia un checkpoint .pt, sin deserializarlo (unpickle)."""
 import pickletools
 import sys
 import zipfile

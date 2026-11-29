@@ -1,4 +1,4 @@
-"""Live crack segmentation from a webcam. Press q to quit, s to save the frame."""
+"""Segmentación de grietas en vivo desde una webcam. Presiona q para salir y s para guardar el cuadro."""
 import argparse
 import json
 import time
@@ -9,11 +9,11 @@ from ultralytics import YOLO
 
 from crack_poc import build_message
 
-WINDOW_NAME = "Crack detector"
+WINDOW_NAME = "Detector de grietas"
 
 
 def draw_status(frame, message):
-    label = "CRACK" if message["detected"] else "no crack"
+    label = "GRIETA" if message["detected"] else "sin grieta"
     color = (0, 0, 255) if message["detected"] else (0, 200, 0)
     confidence = f" {message['confidence']:.2f}" if message["detected"] else ""
     text = f"{label}{confidence} | {message['inferenceMs']:.0f} ms"
@@ -32,7 +32,7 @@ def main():
 
     capture = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW)
     if not capture.isOpened():
-        raise SystemExit(f"Could not open camera {args.camera}")
+        raise SystemExit(f"No se pudo abrir la cámara {args.camera}")
 
     args.output.mkdir(parents=True, exist_ok=True)
     model = YOLO(args.weights)
@@ -40,7 +40,7 @@ def main():
         while True:
             ok, frame = capture.read()
             if not ok:
-                print("Camera read failed")
+                print("Falló la lectura de la cámara")
                 break
 
             started = time.perf_counter()

@@ -1,4 +1,4 @@
-"""List the globals a .pt checkpoint imports, without unpickling it."""
+"""Lista los globals que importa un checkpoint .pt, sin deserializarlo (unpickle)."""
 import pickletools
 import sys
 import zipfile
@@ -16,6 +16,6 @@ for path in sys.argv[1:]:
         elif op.name == "STACK_GLOBAL":
             found.add(".".join(strings[-2:]))
     print(path, len(found))
-    print("  modules:", sorted({g.split(".")[0] for g in found}))
-    print("  suspicious:", sorted(g for g in found if g.split(".")[0] in
+    print("  módulos:", sorted({g.split(".")[0] for g in found}))
+    print("  sospechosos:", sorted(g for g in found if g.split(".")[0] in
           ("os", "posix", "nt", "subprocess", "sys", "socket", "shutil", "builtins", "runpy", "importlib")))

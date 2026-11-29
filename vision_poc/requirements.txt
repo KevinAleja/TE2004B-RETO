@@ -1,7 +1,7 @@
-# Direct dependencies of the vision proof of concept (tested on Python 3.13).
-# On Windows/Linux x86 without a GPU, install the CPU build of PyTorch first:
+# Dependencias directas de la prueba de concepto de visión (probada en Python 3.13).
+# En Windows/Linux x86 sin GPU, instala primero la versión de PyTorch para CPU:
 #   uv pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
-# On a Raspberry Pi (aarch64) the default PyPI wheels are already CPU-only.
+# En una Raspberry Pi (aarch64) los wheels por defecto de PyPI ya son solo para CPU.
 ultralytics==8.4.203
 opencv-python==5.0.0.93
 numpy==2.5.4
