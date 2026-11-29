@@ -54,7 +54,11 @@ Notas sobre los campos:
 - `STOP`: detenerse de inmediato. Después, el control remoto se bloquea: sigue enviando DRIVE
   con `left`/`right` = 0 hasta que el joystick de manejo haya permanecido centrado durante
   300 ms (`STOP_RELEASE_CENTER_MS`).
-- `PATROL`: iniciar la rutina de patrullaje. Los mensajes DRIVE con `left`/`right` = 0
+- `PATROL`: iniciar la rutina de patrullaje. El robot avanza recto; cuando el sensor
+  ultrasónico detecta un obstáculo a menos de 20 cm (`OBSTACLE_STOP_CM`), se detiene, gira
+  a la derecha y vuelve a avanzar, hasta que se cancele. Sin una lectura ultrasónica válida
+  y reciente (nada a menos de ~2 m o un sensor desconectado) no avanza: espera quieto a
+  tener lectura. Los mensajes DRIVE con `left`/`right` = 0
   siguen llegando a 10 Hz durante el patrullaje, por lo que no deben cancelarlo; un
   DRIVE distinto de cero o un STOP sí deben hacerlo.
 
