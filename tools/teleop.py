@@ -2,22 +2,22 @@
 # requires-python = ">=3.11"
 # dependencies = ["paho-mqtt>=2.0"]
 # ///
-"""Keyboard teleop for the robot: a stand-in for the handheld remote.
+"""Teleoperación del robot por teclado: sustituto del control remoto de mano.
 
-Publishes the same MQTT contract as firmware/remote_control_mqtt:
-DRIVE at 10 Hz (so the robot's 500 ms dead-man stays fed), STOP and PATROL.
+Publica el mismo contrato MQTT que firmware/remote_control_mqtt:
+DRIVE a 10 Hz (para que el dead-man de 500 ms del robot siga alimentado), STOP y PATROL.
 
-Keys are latched: press once and the command repeats until you change it.
-    w / s     forward / backward
-    a / d     spin left / spin right
-    q / e     arc forward-left / forward-right
-    space, x  stop
-    + / -     speed up / down (100..255, step 25)
-    p         start patrol
-    c         center the camera
-    Esc       send STOP and quit (Ctrl+C works too)
+Las teclas se mantienen: presiona una vez y el comando se repite hasta que lo cambies.
+    w / s     adelante / atrás
+    a / d     girar a la izquierda / a la derecha
+    q / e     arco adelante-izquierda / adelante-derecha
+    space, x  detener
+    + / -     subir / bajar velocidad (100..255, paso de 25)
+    p         iniciar patrullaje
+    c         centrar la cámara
+    Esc       enviar STOP y salir (Ctrl+C también funciona)
 
-Run:  uv run tools/teleop.py    (or: python tools/teleop.py)
+Ejecutar:  uv run tools/teleop.py    (o: python tools/teleop.py)
 """
 
 import argparse
@@ -37,7 +37,7 @@ TOPIC_TELEMETRY = "equipo1/robot/telemetry"
 SEND_PERIOD_S = 0.1
 SPEED_MIN, SPEED_MAX, SPEED_STEP = 100, 255, 25
 
-# key -> (x, y) joystick axes in -255..255; x > 0 turns right (remote convention)
+# tecla -> ejes (x, y) del joystick en -255..255; x > 0 gira a la derecha (convención del control remoto)
 DRIVE_KEYS = {
     "w": (0, 255),
     "s": (0, -255),
@@ -55,14 +55,14 @@ def clamp(value, low, high):
 
 
 def mix(x, y, speed):
-    """Same differential mix as the remote: constrain(y +/- x) * speed / 255."""
+    """Misma mezcla diferencial que el control remoto: constrain(y +/- x) * speed / 255."""
     left = clamp(y + x, -255, 255)
     right = clamp(y - x, -255, 255)
     return int(left * speed / 255), int(right * speed / 255)
 
 
 class KeyReader:
-    """Non-blocking single-key reader for Windows and POSIX terminals."""
+    """Lector no bloqueante de teclas individuales para terminales Windows y POSIX."""
 
     def __init__(self):
         self._posix_state = None
@@ -83,7 +83,7 @@ class KeyReader:
             if not self._msvcrt.kbhit():
                 return None
             ch = self._msvcrt.getwch()
-            if ch in ("\x00", "\xe0"):  # arrow/function key prefix: swallow
+            if ch in ("\x00", "\xe0"):  # prefijo de flecha/tecla de función: se descarta
                 self._msvcrt.getwch()
                 return None
             return ch
@@ -121,17 +121,17 @@ class Teleop:
         self.client.reconnect_delay_set(min_delay=1, max_delay=5)
         self.client.connect(host, port, keepalive=10)
         self.client.loop_start()
-        # Publishing before CONNACK makes paho drop the session ("Keep alive
-        # timeout") and nothing gets through, so wait for the broker first.
+        # Publicar antes del CONNACK hace que paho tire la sesión ("Keep alive
+        # timeout") y no pase nada, así que primero se espera al broker.
         deadline = time.monotonic() + 10
         while not self.client.is_connected():
             if time.monotonic() > deadline:
                 self.client.loop_stop()
-                sys.exit(f"could not connect to MQTT broker {host}:{port}")
+                sys.exit(f"no se pudo conectar al broker MQTT {host}:{port}")
             time.sleep(0.05)
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
-        self.robot_state = f"? (broker disconnected: {reason_code})"
+        self.robot_state = f"? (broker desconectado: {reason_code})"
 
     def _on_connect(self, client, userdata, flags, reason_code, properties):
         client.subscribe([(TOPIC_RESPONSE, 0), (TOPIC_TELEMETRY, 0)])
@@ -151,7 +151,7 @@ class Teleop:
 
     def publish_command(self, payload):
         if not self.client.is_connected():
-            return  # paho reconnects in the background; the dead-man keeps the robot stopped
+            return  # paho reconecta en segundo plano; el dead-man mantiene detenido al robot
         with self.lock:
             self.seq += 1
             payload["seq"] = self.seq
@@ -189,8 +189,8 @@ class Teleop:
         dist = f"{self.distance:.0f} cm" if isinstance(self.distance, (int, float)) else "--"
         gas = self.gas if self.gas is not None else "--"
         detail = f" ({self.robot_detail})" if self.robot_detail else ""
-        broker = "ok" if self.client.is_connected() else "OFFLINE"
-        line = (f"broker={broker} L={left:+4d} R={right:+4d} speed={self.speed:3d} | "
+        broker = "ok" if self.client.is_connected() else "DESCONECTADO"
+        line = (f"broker={broker} I={left:+4d} D={right:+4d} vel={self.speed:3d} | "
                 f"robot={self.robot_state}{detail} | dist={dist} gas={gas}")
         return line[:130].ljust(130)
 
@@ -211,11 +211,11 @@ def main():
     args = parser.parse_args()
 
     if not sys.stdin.isatty():
-        sys.exit("teleop needs an interactive terminal")
+        sys.exit("teleop necesita una terminal interactiva")
 
     teleop = Teleop(args.host, args.port, clamp(args.speed, SPEED_MIN, SPEED_MAX))
     keys = KeyReader()
-    print(__doc__.split("Run:")[0].strip(), "\n")
+    print(__doc__.split("Ejecutar:")[0].strip(), "\n")
 
     try:
         next_send = time.monotonic()
@@ -236,7 +236,7 @@ def main():
     finally:
         keys.close()
         teleop.shutdown()
-        print("\nSTOP sent. Bye.")
+        print("\nSTOP enviado. Adiós.")
 
 
 if __name__ == "__main__":

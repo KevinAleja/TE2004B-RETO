@@ -1,13 +1,13 @@
-"""Serve the camera as an MJPEG stream with crack detections and publish them over MQTT.
+"""Sirve la cámara como stream MJPEG con las detecciones de grietas y las publica por MQTT.
 
-Video goes over HTTP (the dashboard browser loads it directly) and only the
-detection summary goes over MQTT, so video traffic never competes with the
-robot command topics on the broker.
+El video va por HTTP (el navegador del dashboard lo carga directamente) y solo el
+resumen de detección va por MQTT, así el tráfico de video nunca compite con los
+topics de comandos del robot en el broker.
 
 Endpoints:
-    /stream.mjpg   live annotated video (multipart MJPEG)
-    /snapshot.jpg  latest annotated frame
-    /health        JSON with frame rates and the last detection
+    /stream.mjpg   video anotado en vivo (MJPEG multipart)
+    /snapshot.jpg  último cuadro anotado
+    /health        JSON con las tasas de cuadros y la última detección
 """
 import argparse
 import json
@@ -30,7 +30,7 @@ BOUNDARY = b"frame"
 
 
 class Latest:
-    """Holds the newest value and lets readers block until a newer one arrives."""
+    """Guarda el valor más reciente y permite a los lectores bloquearse hasta que llegue uno nuevo."""
 
     def __init__(self):
         self._condition = threading.Condition()
@@ -48,14 +48,14 @@ class Latest:
             return self._seq, self._value
 
     def wait_newer(self, seq, timeout):
-        """Return (seq, value); the returned seq equals the given one on timeout."""
+        """Devuelve (seq, value); si se agota el tiempo, el seq devuelto es igual al recibido."""
         with self._condition:
             self._condition.wait_for(lambda: self._seq != seq, timeout)
             return self._seq, self._value
 
 
 class RateMeter:
-    """Exponential moving average of events per second."""
+    """Promedio móvil exponencial de eventos por segundo."""
 
     def __init__(self, smoothing=0.9):
         self.smoothing = smoothing
@@ -71,7 +71,7 @@ class RateMeter:
 
 
 class VisionPublisher:
-    """Publishes detection summaries, throttled, plus a retained online/offline status."""
+    """Publica resúmenes de detección con limitación de frecuencia, además de un estado online/offline retenido."""
 
     def __init__(self, args):
         self.topic = args.topic
@@ -90,16 +90,16 @@ class VisionPublisher:
 
     def _on_connect(self, client, userdata, flags, reason_code, properties):
         if reason_code.is_failure:
-            print(f"MQTT connection refused: {reason_code}")
+            print(f"Conexión MQTT rechazada: {reason_code}")
             return
-        print(f"MQTT connected to {self._broker}, publishing on {self.topic}")
+        print(f"MQTT conectado a {self._broker}, publicando en {self.topic}")
         client.publish(self.status_topic, "online", qos=1, retain=True)
 
     def _on_disconnect(self, client, userdata, flags, reason_code, properties):
-        print(f"MQTT disconnected: {reason_code}")
+        print(f"MQTT desconectado: {reason_code}")
 
     def maybe_publish(self, message):
-        """Send on every detected/not-detected change, otherwise at most once per interval."""
+        """Envía en cada cambio detectado/no detectado; si no, a lo sumo una vez por intervalo."""
         now = time.monotonic()
         changed = message["detected"] != self._last_detected
         if not changed and now - self._last_sent < self.interval:
@@ -118,7 +118,7 @@ class VisionPublisher:
 
 
 class OfflinePublisher:
-    """Stand-in used with --no-mqtt: only logs detection changes."""
+    """Sustituto usado con --no-mqtt: solo registra los cambios de detección."""
 
     def __init__(self):
         self._last_detected = None
@@ -133,14 +133,14 @@ class OfflinePublisher:
 
 
 def open_camera(source):
-    """Open a camera index ("0") or any OpenCV source string (file, RTSP/HTTP URL)."""
+    """Abre un índice de cámara ("0") o cualquier fuente de OpenCV (archivo, URL RTSP/HTTP)."""
     if source.isdigit():
         backend = cv2.CAP_DSHOW if sys.platform == "win32" else cv2.CAP_ANY
         capture = cv2.VideoCapture(int(source), backend)
     else:
         capture = cv2.VideoCapture(source)
     if not capture.isOpened():
-        raise SystemExit(f"Could not open camera source {source!r}")
+        raise SystemExit(f"No se pudo abrir la fuente de cámara {source!r}")
     return capture
 
 
@@ -151,7 +151,7 @@ def capture_loop(capture, frames, meter, stop):
         if not ok:
             failures += 1
             if failures > 50:
-                print("Camera stopped delivering frames")
+                print("La cámara dejó de entregar cuadros")
                 stop.set()
             stop.wait(0.05)
             continue
@@ -169,19 +169,19 @@ def extract_shapes(result):
 
 
 def draw_detections(frame, detection, camera_fps, inference_fps):
-    """Draw the latest detection on a (possibly newer) camera frame."""
+    """Dibuja la última detección sobre un cuadro de cámara (posiblemente más reciente)."""
     for polygon in detection["polygons"]:
         cv2.polylines(frame, [polygon], True, (0, 0, 255), 2)
     for x1, y1, x2, y2 in detection["boxes"]:
         cv2.rectangle(frame, (x1, y1), (x2, y2), (0, 165, 255), 1)
     draw_status(frame, detection["message"])
-    rates = f"cam {camera_fps:.0f} fps | ai {inference_fps:.1f} fps"
+    rates = f"cam {camera_fps:.0f} fps | IA {inference_fps:.1f} fps"
     (width, _), _ = cv2.getTextSize(rates, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
     cv2.putText(frame, rates, (frame.shape[1] - width - 10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (220, 220, 220), 1)
 
 
 def compose_loop(frames, detections, jpegs, meters, args, stop):
-    """Encode every camera frame once, so stream clients only copy bytes."""
+    """Codifica cada cuadro de cámara una sola vez, así los clientes del stream solo copian bytes."""
     seq = 0
     while not stop.is_set():
         new_seq, frame = frames.wait_newer(seq, timeout=1.0)
@@ -201,7 +201,7 @@ def compose_loop(frames, detections, jpegs, meters, args, stop):
 
 
 def inference_loop(model, frames, detections, publisher, meters, args, stop):
-    """Run the model on the newest frame only; frames that arrive meanwhile are skipped."""
+    """Ejecuta el modelo solo sobre el cuadro más reciente; los cuadros que llegan mientras tanto se descartan."""
     min_interval = 1.0 / args.max_infer_fps if args.max_infer_fps > 0 else 0.0
     seq = 0
     while not stop.is_set():
@@ -256,7 +256,7 @@ def make_handler(jpegs, health, stop):
         def _snapshot(self):
             _, jpeg = jpegs.get()
             if jpeg is None:
-                self.send_error(503, "No frame yet")
+                self.send_error(503, "Todavía no hay cuadro")
                 return
             self._send(200, "image/jpeg", jpeg)
 
@@ -276,16 +276,16 @@ def make_handler(jpegs, health, stop):
                     header = b"--%s\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % (BOUNDARY, len(jpeg))
                     self.wfile.write(header + jpeg + b"\r\n")
             except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
-                pass  # The viewer closed the page.
+                pass  # El espectador cerró la página.
 
         def log_message(self, format, *args):
-            pass  # Keep the console for detection output.
+            pass  # Deja la consola para la salida de detecciones.
 
     return StreamHandler
 
 
 def lan_address():
-    """Best-effort LAN IP for the startup message (UDP connect sends no packets)."""
+    """IP de la LAN, en la medida de lo posible, para el mensaje de inicio (el connect UDP no envía paquetes)."""
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         try:
             probe.connect(("8.8.8.8", 80))
@@ -296,21 +296,21 @@ def lan_address():
 
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--camera", default="0", help="Camera index or OpenCV source URL/path")
+    parser.add_argument("--camera", default="0", help="Índice de cámara o URL/ruta de fuente de OpenCV")
     parser.add_argument("--weights", default="weights/yolov8n-crack.pt")
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument("--conf", type=float, default=0.25)
     parser.add_argument("--device", default="cpu")
-    parser.add_argument("--max-infer-fps", type=float, default=0.0, help="Cap inference rate to free CPU (0 = no cap)")
+    parser.add_argument("--max-infer-fps", type=float, default=0.0, help="Limita la tasa de inferencia para liberar CPU (0 = sin límite)")
     parser.add_argument("--http-host", default="0.0.0.0")
     parser.add_argument("--http-port", type=int, default=8000)
-    parser.add_argument("--stream-width", type=int, default=640, help="Downscale streamed frames wider than this")
+    parser.add_argument("--stream-width", type=int, default=640, help="Reduce los cuadros transmitidos más anchos que esto")
     parser.add_argument("--jpeg-quality", type=int, default=70)
     parser.add_argument("--broker", default="broker.hivemq.com")
     parser.add_argument("--mqtt-port", type=int, default=1883)
     parser.add_argument("--topic", default="robot/vision")
-    parser.add_argument("--publish-interval", type=float, default=0.5, help="Seconds between unchanged detection messages")
-    parser.add_argument("--no-mqtt", action="store_true", help="Only stream video; log detections locally")
+    parser.add_argument("--publish-interval", type=float, default=0.5, help="Segundos entre mensajes de detección sin cambios")
+    parser.add_argument("--no-mqtt", action="store_true", help="Solo transmite video; registra las detecciones localmente")
     return parser.parse_args()
 
 
@@ -322,8 +322,8 @@ def main():
 
     capture = open_camera(args.camera)
     model = YOLO(args.weights)
-    print("Warming up model...")
-    # The first predict call is many times slower; keep it out of the published metrics.
+    print("Calentando el modelo...")
+    # La primera llamada a predict es mucho más lenta; se deja fuera de las métricas publicadas.
     model.predict(np.zeros((480, 640, 3), np.uint8), imgsz=args.imgsz, device=args.device, verbose=False)
     publisher = OfflinePublisher() if args.no_mqtt else VisionPublisher(args)
 
@@ -345,8 +345,8 @@ def main():
     for worker in workers:
         worker.start()
     print(f"Stream:   http://{lan_address()}:{args.http_port}/stream.mjpg")
-    print(f"Health:   http://localhost:{args.http_port}/health")
-    print("Press Ctrl+C to stop")
+    print(f"Estado:   http://localhost:{args.http_port}/health")
+    print("Presiona Ctrl+C para detener")
 
     try:
         inference_loop(model, frames, detections, publisher, meters, args, stop)
@@ -356,7 +356,7 @@ def main():
         stop.set()
         server.shutdown()
         server.server_close()
-        workers[0].join(timeout=2)  # Let the capture thread leave read() before releasing.
+        workers[0].join(timeout=2)  # Deja que el hilo de captura salga de read() antes de liberar.
         capture.release()
         publisher.close()
 

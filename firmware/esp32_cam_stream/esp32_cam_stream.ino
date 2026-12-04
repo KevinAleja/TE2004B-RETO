@@ -1,19 +1,19 @@
-// ESP32-CAM (AI Thinker) MJPEG streamer for camera_stream/stream_server.py.
+// Transmisor MJPEG para ESP32-CAM (AI Thinker), usado por camera_stream/stream_server.py.
 //
-// Endpoints (same layout as the stock CameraWebServer example):
-//   http://<ip>:81/stream   MJPEG stream (multipart/x-mixed-replace)
-//   http://<ip>/capture     single JPEG frame
-//   http://<ip>/            minimal page that shows the stream
+// Endpoints (misma distribución que el ejemplo original CameraWebServer):
+//   http://<ip>:81/stream   stream MJPEG (multipart/x-mixed-replace)
+//   http://<ip>/capture     un solo cuadro JPEG
+//   http://<ip>/            página mínima que muestra el stream
 //
-// Board: "AI Thinker ESP32-CAM", PSRAM enabled. Upload at 115200 through the
-// ESP32-CAM-MB base. The IP address is printed on the serial monitor at boot.
+// Placa: "AI Thinker ESP32-CAM", con PSRAM habilitada. Cargar a 115200 a través de la
+// base ESP32-CAM-MB. La dirección IP se imprime en el monitor serie al arrancar.
 
 #include <WiFi.h>
 #include "esp_camera.h"
 #include "esp_http_server.h"
 #include <wifi_secrets.h>
 
-// AI Thinker ESP32-CAM pin map
+// Mapa de pines de la ESP32-CAM
 #define PWDN_GPIO_NUM 32
 #define RESET_GPIO_NUM -1
 #define XCLK_GPIO_NUM 0
@@ -62,17 +62,18 @@ static bool initCamera() {
   config.pin_reset = RESET_GPIO_NUM;
   config.xclk_freq_hz = 20000000;
   config.pixel_format = PIXFORMAT_JPEG;
-  // 320x240: about 4x lighter frames than VGA, so the weak ESP32-CAM WiFi link
-  // keeps a live frame rate. Use FRAMESIZE_VGA (640x480) on a strong signal.
+  
+  // 320x240: cuadros unas 4 veces más ligeros que VGA, para que el débil enlace WiFi de la
+  // ESP32-CAM mantenga una tasa de cuadros en vivo. Usar FRAMESIZE_VGA (640x480) con buena señal.
   config.frame_size = FRAMESIZE_QVGA;
-  config.jpeg_quality = 12;           // 0-63, lower is better quality
+  config.jpeg_quality = 12;           // 0-63, un valor menor da mejor calidad
   config.grab_mode = CAMERA_GRAB_LATEST;
 
   if (psramFound()) {
     config.fb_count = 2;
     config.fb_location = CAMERA_FB_IN_PSRAM;
   } else {
-    Serial.println("PSRAM not found, using a single DRAM frame buffer");
+    Serial.println("PSRAM no encontrada, se usa un solo frame buffer en DRAM");
     config.fb_count = 1;
     config.fb_location = CAMERA_FB_IN_DRAM;
     config.frame_size = FRAMESIZE_QVGA;
@@ -80,7 +81,7 @@ static bool initCamera() {
 
   esp_err_t err = esp_camera_init(&config);
   if (err != ESP_OK) {
-    Serial.printf("Camera init failed: 0x%x\n", err);
+    Serial.printf("Falló la inicialización de la cámara: 0x%x\n", err);
     return false;
   }
   return true;
@@ -95,7 +96,7 @@ static esp_err_t streamHandler(httpd_req_t* req) {
   while (true) {
     camera_fb_t* fb = esp_camera_fb_get();
     if (!fb) {
-      Serial.println("Frame capture failed");
+      Serial.println("Falló la captura del cuadro");
       res = ESP_FAIL;
       break;
     }
@@ -104,7 +105,7 @@ static esp_err_t streamHandler(httpd_req_t* req) {
     if (res == ESP_OK) res = httpd_resp_send_chunk(req, partHeader, headerLen);
     if (res == ESP_OK) res = httpd_resp_send_chunk(req, (const char*)fb->buf, fb->len);
     esp_camera_fb_return(fb);
-    if (res != ESP_OK) break;  // client disconnected
+    if (res != ESP_OK) break;  // el cliente se desconectó
   }
   return res;
 }
@@ -143,7 +144,7 @@ static void startServers() {
     httpd_register_uri_handler(webHttpd, &captureUri);
   }
 
-  // The stream blocks its handler, so it gets its own server on port 81.
+  // El stream bloquea su handler, así que tiene su propio servidor en el puerto 81.
   config.server_port = 81;
   config.ctrl_port += 1;
   httpd_uri_t streamUri = {"/stream", HTTP_GET, streamHandler, nullptr};
@@ -152,17 +153,44 @@ static void startServers() {
   }
 }
 
+// Tiempo máximo sin WiFi antes de reiniciar la placa; un reinicio limpio suele recuperar
+// el enlace más rápido que reintentar sobre una pila WiFi atascada.
+static const unsigned long WIFI_CONNECT_TIMEOUT_MS = 20000;
+static const unsigned long WIFI_LOST_TIMEOUT_MS = 30000;
+
+static void printEndpoints() {
+  String ip = WiFi.localIP().toString();
+  Serial.printf("Cámara lista. Stream: http://%s:81/stream\n", ip.c_str());
+  Serial.printf("Laptop: uv run stream_server.py --source http://%s:81/stream\n", ip.c_str());
+}
+
 static void connectWiFi() {
-  Serial.print("Connecting to ");
+  Serial.print("Conectando a ");
   Serial.println(WIFI_SSID);
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // modem sleep adds latency and drops frames
+  WiFi.setSleep(false);  // el modem sleep agrega latencia y pierde cuadros
+  WiFi.setAutoReconnect(true);
+  // El código de razón distingue al AP expulsándonos (p. ej. 8 ASSOC_LEAVE, 4 ASSOC_EXPIRE)
+  // de un enlace caído por energía o radio (200 BEACON_TIMEOUT, 201 NO_AP_FOUND).
+  WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t info) {
+    Serial.printf("WiFi desconectado, razón %u\n", info.wifi_sta_disconnected.reason);
+  }, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  // La potencia máxima (19.5 dBm) genera picos de corriente que reinician la placa con una
+  // alimentación débil; 11 dBm sobra con el AP cerca. Debe ir después de WiFi.begin().
+  WiFi.setTxPower(WIFI_POWER_11dBm);
+  unsigned long start = millis();
   while (WiFi.status() != WL_CONNECTED) {
+    if (millis() - start > WIFI_CONNECT_TIMEOUT_MS) {
+      Serial.println("\nNo se pudo conectar al WiFi; reiniciando");
+      delay(100);
+      ESP.restart();
+    }
     delay(500);
     Serial.print(".");
   }
   Serial.println();
+  Serial.printf("RSSI: %d dBm\n", WiFi.RSSI());
 }
 
 void setup() {
@@ -172,25 +200,39 @@ void setup() {
   digitalWrite(FLASH_LED_GPIO_NUM, LOW);
 
   if (!initCamera()) {
-    Serial.println("Restarting in 5 s");
+    Serial.println("Reiniciando en 5 s");
     delay(5000);
     ESP.restart();
   }
-  
+
   connectWiFi();
   startServers();
 
-  String ip = WiFi.localIP().toString();
-  Serial.printf("Camera ready. Stream: http://%s:81/stream\n", ip.c_str());
-  Serial.printf("Laptop: uv run stream_server.py --source http://%s:81/stream\n", ip.c_str());
+  printEndpoints();
 }
 
 void loop() {
+  static unsigned long lostSince = 0;  // 0 = conectado
+
   if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("WiFi lost, reconnecting");
-    WiFi.reconnect();
-    delay(5000);
+    if (lostSince == 0) {
+      lostSince = millis();
+      Serial.println("WiFi perdido, reconectando");
+    } else if (millis() - lostSince > WIFI_LOST_TIMEOUT_MS) {
+      Serial.println("WiFi sin recuperarse; reiniciando");
+      delay(100);
+      ESP.restart();
+    }
+    // La reconexión automática ya está en curso; llamar WiFi.reconnect() aquí solo
+    // produce "sta is connecting, return error".
+    delay(1000);
     return;
+  }
+
+  if (lostSince != 0) {
+    lostSince = 0;
+    Serial.println("WiFi recuperado");
+    printEndpoints();  // la IP puede cambiar tras reconectar
   }
   delay(1000);
 }

@@ -23,8 +23,8 @@ plan se descartó. La cámara ahora es una ESP32-CAM, cuyo stream retransmite la
 - La primera llamada a `predict` tarda alrededor de **12 s**. `stream_server.py` ejecuta un predict de
   calentamiento sobre un cuadro en blanco al iniciar para excluir ese tiempo de las métricas.
 
-## Retomar la idea
+## Estado: integrado
 
-La ruta más sencilla es ejecutar el modelo en la laptop, dentro del hook por cuadro de
-`camera_stream` (`process_frame`). La laptop ya recibe
-cada cuadro. Los resultados podrían publicarse en `robot/vision`, como lo hacía esta POC.
+El modelo `yolov8n-crack.pt` ya corre en la laptop como modo `yolo` de `camera_stream`
+(`camera_stream/crack_model.py`), a 320 px y con umbral de confianza 0.35. Su resultado se publica
+dentro de `equipo1/robot/vision/status`. Ver `camera_stream/README.md`.

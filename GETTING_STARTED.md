@@ -80,8 +80,9 @@ Desde el teléfono, reemplace `localhost` por la IP de la laptop en la red local
 
 Elija el filtro en cualquiera de las dos interfaces: "Filtro" en `/ui`, o el selector en `/robot`.
 La elección se publica, con retención, en `equipo1/robot/vision/filter`, de modo que el
-servidor de cámara la recupera tras un reinicio. Las opciones son Original, Canny,
-Black-hat (específico para grietas), Sobel y Laplaciano.
+servidor de cámara la recupera tras un reinicio. Las opciones son Original, Canny (bordes)
+y YOLO (detección de grietas con un modelo que corre en la laptop). Con YOLO, el estado de la
+cámara muestra "GRIETA xN (confianza)" o "sin grieta".
 
 El interruptor "Filtrada" (`/ui`) y el selector Original/Filtrada (`/robot`)
 determinan qué stream se muestra en pantalla. El filtro activo y su costo en ms
@@ -109,9 +110,13 @@ El HUD muestra:
 - **Cámara**: stream en vivo y estado del servidor de cámara.
 - **Control remoto**: dirección, comandos de motor izquierdo/derecho y velocidad recibidos
   en `equipo1/robot/command` (STOP muestra la tecla de paro en rojo, PATROL muestra
-  "Patrulla"), el joystick de cámara y los eventos "Centrar" de `equipo1/robot/camera`,
+  "Modo autónomo"), el joystick de cámara y los eventos "Centrar" de `equipo1/robot/camera`,
   el estado del control remoto (en línea/fuera de línea, batería, RSSI, bloqueo de paro) de
   `equipo1/robot/remote/status`, y el estado del robot de `equipo1/robot/response`.
+- **Operación** (solo `/ui`): flechas para manejar (mantener presionada; al soltar se detiene),
+  botón PARO, control de velocidad y botón para activar/desactivar el modo autónomo. Publica en
+  `equipo1/robot/command` con `"source":"dashboard"`; el joystick del control remoto sigue
+  teniendo prioridad en cuanto se mueve.
 - **Sensores**: distancia ultrasónica, gas (muestra "Sin datos" hasta que el sensor
   publique `{"sensor":"gas", ...}` en `equipo1/robot/telemetry`) y un aviso de alerta.
 
@@ -165,8 +170,8 @@ docker compose stop    # detener los contenedores (los conserva)
 docker compose down    # detener y eliminar los contenedores
 ```
 
-## Ideas futuras
+## Detección de grietas
 
-`vision_poc/` conserva una prueba de concepto de segmentación de grietas con YOLOv8. Ver
-`vision_poc/FUTURE_IDEAS.md`. El filtrado de bordes (Canny/Sobel/Laplaciano) está planeado
-para el servidor de cámara.
+`vision_poc/` conserva la prueba de concepto de segmentación de grietas con YOLOv8 (dataset,
+evaluación y pesos). Su modelo ya está integrado en el servidor de cámara como modo `yolo`;
+ver `camera_stream/README.md` y `vision_poc/FUTURE_IDEAS.md`.

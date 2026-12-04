@@ -1,50 +1,43 @@
 /*
- * Handheld remote control for the MQTT robot (ESP32 DevKit V1).
+ * Control remoto de mano para el robot MQTT (ESP32 DevKit V1).
  *
  * Hardware
- *   Drive joystick (SparkFun shield): JOY_X=34 (turn), JOY_Y=35 (forward/back)
- *   Buttons (INPUT_PULLUP, pressed = LOW): STOP=26, SPEED-=27, SPEED+=14, PATROL=13
- *   Camera joystick (KY-023): CAM_X=32 (pan), CAM_Y=33 (tilt), CAM_SW=25 (click = center)
- *   Vibration motors: left=19, right=18
- *   Battery divider 100k/100k on GPIO36 (VP): battery V = ADC volts * 2
+ *   Joystick de manejo (shield SparkFun): JOY_X=34, JOY_Y=35. El shield está girado 90°:
+ *     con SWAP_JOY_AXES, JOY_X es adelante/atrás y JOY_Y es el giro.
+ *   Botones (INPUT_PULLUP, presionado = LOW): STOP=26, SPEED-=27, SPEED+=14, PATROL=13
+ *   Joystick de cámara (KY-023): CAM_X=32, CAM_Y=33, CAM_SW=25 (clic = centrar). Está girado
+ *     90°: con SWAP_CAM_AXES, CAM_Y es el pan y CAM_X el tilt.
+ *   Motores de vibración: izquierdo=19, derecho=18
+ *   Divisor de batería 100k/100k en GPIO36 (VP): V de batería = voltios del ADC * 2
  *
- * MQTT contract (broker.hivemq.com:1883, all JSON)
+ * Contrato MQTT (broker.hivemq.com:1883, todo en JSON)
  *
- *   equipo1/robot/command      QoS 0, not retained. Published by this remote.
- *     Every 100 ms (10 Hz) while connected, also when idle, so the robot can
- *     run a dead-man timeout (~500 ms without messages = stop):
+ *   equipo1/robot/command      QoS 0, no retenido. Lo publica este control remoto.
+ *     Cada 100 ms (10 Hz) mientras está conectado, también en reposo, para que el robot
+ *     pueda aplicar un tiempo límite dead-man (~500 ms sin mensajes = detenerse):
  *       {"command":"DRIVE","left":-255..255,"right":-255..255,
  *        "x":-255..255,"y":-255..255,"speed":100..255,"seq":n}
- *       left/right are the final differential motor commands (speed applied),
- *       x/y the raw joystick axes (x = turn, y = forward). While the stop latch
- *       is active, left/right are 0.
- *     On the STOP button, immediately:  {"command":"STOP","seq":n}
- *       The remote then latches: DRIVE carries left/right 0 until the drive
- *       joystick has been centered for STOP_RELEASE_CENTER_MS.
- *     On the PATROL button:              {"command":"PATROL","seq":n}
- *     seq is one counter shared by every equipo1/robot/command message.
+ *       left/right son los comandos diferenciales finales de los motores (con la velocidad aplicada),
+ *       x/y los ejes crudos del joystick (x = giro, y = avance). Mientras el latch de paro
+ *       está activo, left/right valen 0.
+ *     Al presionar el botón STOP, de inmediato:  {"command":"STOP","seq":n}
+ *       Después el control queda enclavado: DRIVE lleva left/right en 0 hasta que el
+ *       joystick de manejo permanece centrado durante STOP_RELEASE_CENTER_MS.
+ *     Al presionar el botón PATROL:              {"command":"PATROL","seq":n}
+ *     seq es un único contador compartido por todos los mensajes de equipo1/robot/command.
  *
- *   equipo1/robot/camera       QoS 0, not retained. Published by this remote.
- *     Every 100 ms while the camera joystick is off-center, plus one final
- *     zero message when it returns to center (rates; the robot integrates):
+ *   equipo1/robot/camera       QoS 0, no retenido. Lo publica este control remoto.
+ *     Cada 100 ms mientras el joystick de cámara está fuera del centro, más un último
+ *     mensaje en cero cuando regresa al centro (velocidades; el robot las integra):
  *       {"pan":-255..255,"tilt":-255..255}
- *     On the camera joystick click:      {"command":"CENTER"}
+ *     Al hacer clic en el joystick de cámara:      {"command":"CENTER"}
  *
- *   equipo1/robot/remote/status  QoS 0, retained. Published by this remote.
- *     Every 2 s and whenever speed or the stop latch change:
+ *   equipo1/robot/remote/status  QoS 0, retenido. Lo publica este control remoto.
+ *     Cada 2 s y siempre que cambian la velocidad o el latch de paro:
  *       {"state":"online","speed":100..255,"stopLatched":bool,
  *        "battery":volts|null,"rssi":dBm,"uptimeMs":n}
- *     Last will (retained): {"state":"offline"}
+ *     Última voluntad (retenida): {"state":"offline"}
  *
- *   equipo1/robot/telemetry    Subscribed. Haptic alerts:
- *     {"sensor":"ultrasonic_distance","valid":true,"value":<cm>} with
- *     value < OBSTACLE_CM, and {"sensor":"gas","value":<ppm>} with
- *     value >= GAS_ALERT_PPM. The pattern repeats at most every
- *     ALERT_REPEAT_MS while the condition persists.
- *
- * Libraries: PubSubClient (Nick O'Leary), ArduinoJson 7.x.
- * Board: "ESP32 Dev Module". Keep both joysticks released at power-on: the
- * center of every axis is calibrated during setup().
  */
 
 #include <Arduino.h>
@@ -54,13 +47,13 @@
 
 #include <wifi_secrets.h>
 
-// Set to 1 to print joystick/speed values on Serial at 5 Hz.
+// Poner en 1 para imprimir los valores del joystick y la velocidad por Serial a 5 Hz.
 #ifndef SERIAL_DEBUG
 #define SERIAL_DEBUG 0
 #endif
 
 // ======================================
-// 1. WIFI AND MQTT
+// 1. WIFI Y MQTT
 // ======================================
 
 const char* MQTT_SERVER = "broker.hivemq.com";
@@ -80,41 +73,53 @@ const uint16_t MQTT_SOCKET_TIMEOUT_S = 2;
 const uint16_t MQTT_BUFFER_BYTES = 512;
 
 // ======================================
-// 2. PINS
+// 2. PINES
 // ======================================
 
-const uint8_t JOY_X = 34;       // drive: turn
-const uint8_t JOY_Y = 35;       // drive: forward/back
+const uint8_t JOY_X = 34;       // manejo: giro
+const uint8_t JOY_Y = 35;       // manejo: adelante/atrás
 const uint8_t BTN_STOP = 26;    // D6
 const uint8_t BTN_SPEED_DOWN = 27;  // D4
 const uint8_t BTN_SPEED_UP = 14;    // D5
 const uint8_t BTN_PATROL = 13;  // D3
 
-const uint8_t CAM_X = 32;       // camera: pan
-const uint8_t CAM_Y = 33;       // camera: tilt
-const uint8_t CAM_SW = 25;      // camera: click = center
+const uint8_t CAM_X = 32;       // cámara: pan
+const uint8_t CAM_Y = 33;       // cámara: tilt
+const uint8_t CAM_SW = 25;      // cámara: clic = centrar
 
 const uint8_t VIB_LEFT = 19;
 const uint8_t VIB_RIGHT = 18;
 
-const uint8_t BATTERY_PIN = 36;  // VP, 100k/100k divider
+const uint8_t BATTERY_PIN = 36;  // VP, divisor 100k/100k
 const bool BATTERY_SENSE_ENABLED = true;
 const float BATTERY_DIVIDER_RATIO = 2.0f;
-// Below this the divider is considered disconnected and battery is reported as null.
+// Por debajo de este valor se considera que el divisor está desconectado y la batería se reporta como null.
 const float BATTERY_MIN_VALID_V = 0.5f;
 
 // ======================================
-// 3. JOYSTICK, SPEED AND TIMING
+// 3. JOYSTICK, VELOCIDAD Y TIEMPOS
 // ======================================
 
 const int ADC_MAX = 4095;
-const int DEADZONE = 150;          // ADC counts around the calibrated center
+const int DEADZONE = 150;          // cuentas del ADC alrededor del centro calibrado
 const int CALIBRATION_SAMPLES = 40;
 
-// Flip an axis if the hardware reads it reversed.
-const bool INVERT_JOY_X = false;
+// Shield de manejo girado 90°: el eje físico Y queda como giro y el X como avance.
+// El intercambio se aplica antes de las inversiones; INVERT_JOY_* actúan sobre los ejes ya
+// intercambiados (x = giro, y = avance).
+const bool SWAP_JOY_AXES = true;
+
+// Invertir un eje si el hardware lo lee al revés.
+// Con el shield girado, el Y físico da el giro con el signo opuesto: se invierte para que
+// derecha = positivo.
+const bool INVERT_JOY_X = true;
 const bool INVERT_JOY_Y = false;
+// Joystick de cámara girado 90°: CAM_Y (GPIO33) lee izquierda/derecha y CAM_X (GPIO32)
+// arriba/abajo. El intercambio se aplica antes de las inversiones; INVERT_CAM_* actúan sobre
+// los ejes ya intercambiados (x = pan, y = tilt).
+const bool SWAP_CAM_AXES = true;
 const bool INVERT_CAM_X = false;
+// Con el joystick montado como está, CAM_X ya da el tilt con el signo correcto (arriba = positivo).
 const bool INVERT_CAM_Y = false;
 
 const int SPEED_MIN = 100;
@@ -122,24 +127,24 @@ const int SPEED_MAX = 255;
 const int SPEED_STEP = 25;
 const int SPEED_DEFAULT = 180;
 
-const uint32_t COMMAND_PERIOD_MS = 100;   // 10 Hz equipo1/robot/command and equipo1/robot/camera
+const uint32_t COMMAND_PERIOD_MS = 100;   // 10 Hz en equipo1/robot/command y equipo1/robot/camera
 const uint32_t STATUS_PERIOD_MS = 2000;
 const uint32_t BATTERY_PERIOD_MS = 1000;
 const uint32_t DEBUG_PERIOD_MS = 200;     // 5 Hz
 const uint32_t DEBOUNCE_MS = 30;
-// The stop latch is released after the drive joystick stays centered this long.
+// El latch de paro se libera cuando el joystick de manejo permanece centrado este tiempo.
 const uint32_t STOP_RELEASE_CENTER_MS = 300;
 
-// Haptic alert thresholds, kept equal to the Node-RED dashboard.
+// Umbrales de alerta háptica, iguales a los del dashboard de Node-RED.
 const float OBSTACLE_CM = 30.0f;
-// Placeholder until the gas sensor is chosen and calibrated.
+// Valor provisional hasta elegir y calibrar el sensor de gas.
 const float GAS_ALERT_PPM = 400.0f;
 const uint32_t ALERT_REPEAT_MS = 1500;
-// An alert condition expires if no confirming telemetry arrives for this long.
+// Una condición de alerta expira si no llega telemetría que la confirme durante este tiempo.
 const uint32_t ALERT_HOLD_MS = 2500;
 
 // ======================================
-// 4. STATE
+// 4. ESTADO
 // ======================================
 
 WiFiClient wifiClient;
@@ -157,7 +162,7 @@ int centerJoyY = ADC_MAX / 2;
 int centerCamX = ADC_MAX / 2;
 int centerCamY = ADC_MAX / 2;
 
-// Latest scaled inputs (-255..255) and motor mix.
+// Últimas entradas escaladas (-255..255) y mezcla de motores.
 int joyX = 0, joyY = 0, camPan = 0, camTilt = 0;
 int motorLeft = 0, motorRight = 0;
 
@@ -178,12 +183,12 @@ unsigned long lastDebugMs = 0;
 bool statusDirty = true;
 
 // ======================================
-// 5. BUTTONS (debounced, press edge)
+// 5. BOTONES (con antirrebote, flanco de presión)
 // ======================================
 
 struct Button {
   uint8_t pin;
-  bool stableLevel;      // debounced level (HIGH = released)
+  bool stableLevel;      // nivel con antirrebote (HIGH = suelto)
   bool lastReading;
   unsigned long lastChangeMs;
 };
@@ -201,7 +206,7 @@ void initButton(Button& b) {
   b.lastChangeMs = millis();
 }
 
-// Returns true once per press (stable HIGH -> LOW transition).
+// Devuelve true una vez por pulsación (transición estable HIGH -> LOW).
 bool buttonPressed(Button& b) {
   bool reading = digitalRead(b.pin);
   unsigned long now = millis();
@@ -221,7 +226,7 @@ bool buttonPressed(Button& b) {
 }
 
 // ======================================
-// 6. VIBRATION (non-blocking state machine)
+// 6. VIBRACIÓN (máquina de estados no bloqueante)
 // ======================================
 
 const uint8_t VIB_MASK_LEFT = 0x01;
@@ -244,7 +249,7 @@ void writeVibration(uint8_t mask) {
   digitalWrite(VIB_RIGHT, (mask & VIB_MASK_RIGHT) ? HIGH : LOW);
 }
 
-// Starts a pattern of `pulses` pulses, replacing any running pattern.
+// Inicia un patrón de `pulses` pulsos, reemplazando cualquier patrón en curso.
 void startVibration(uint8_t mask, uint8_t pulses, uint16_t onMs, uint16_t offMs) {
   vib.mask = mask;
   vib.pulsesLeft = pulses;
@@ -273,7 +278,7 @@ void updateVibration() {
     return;
   }
 
-  // Motor off: wait the gap, then start the next pulse if any remain.
+  // Motor apagado: esperar la pausa y luego iniciar el siguiente pulso si quedan.
   if (elapsed < vib.offMs) return;
   vib.motorOn = true;
   vib.phaseStartedMs = millis();
@@ -294,12 +299,12 @@ int calibrateCenter(uint8_t pin) {
   long sum = 0;
   for (int i = 0; i < CALIBRATION_SAMPLES; i++) {
     sum += analogRead(pin);
-    delay(2);  // setup() only
+    delay(2);  // solo en setup()
   }
   return (int)(sum / CALIBRATION_SAMPLES);
 }
 
-// Maps a raw ADC reading to -255..255 around the calibrated center.
+// Convierte una lectura cruda del ADC a -255..255 alrededor del centro calibrado.
 int scaleAxis(int reading, int center, bool invert) {
   int d = reading - center;
   int value;
@@ -321,12 +326,20 @@ int scaleAxis(int reading, int center, bool invert) {
 }
 
 void readInputs() {
-  joyX = scaleAxis(analogRead(JOY_X), centerJoyX, INVERT_JOY_X);
-  joyY = scaleAxis(analogRead(JOY_Y), centerJoyY, INVERT_JOY_Y);
-  camPan = scaleAxis(analogRead(CAM_X), centerCamX, INVERT_CAM_X);
-  camTilt = scaleAxis(analogRead(CAM_Y), centerCamY, INVERT_CAM_Y);
+  int rawX = scaleAxis(analogRead(JOY_X), centerJoyX, false);
+  int rawY = scaleAxis(analogRead(JOY_Y), centerJoyY, false);
+  joyX = SWAP_JOY_AXES ? rawY : rawX;
+  joyY = SWAP_JOY_AXES ? rawX : rawY;
+  if (INVERT_JOY_X) joyX = -joyX;
+  if (INVERT_JOY_Y) joyY = -joyY;
+  int rawCamX = scaleAxis(analogRead(CAM_X), centerCamX, false);
+  int rawCamY = scaleAxis(analogRead(CAM_Y), centerCamY, false);
+  camPan = SWAP_CAM_AXES ? rawCamY : rawCamX;
+  camTilt = SWAP_CAM_AXES ? rawCamX : rawCamY;
+  if (INVERT_CAM_X) camPan = -camPan;
+  if (INVERT_CAM_Y) camTilt = -camTilt;
 
-  // Differential mix: x > 0 turns right (left wheel faster).
+  // Mezcla diferencial: x > 0 gira a la derecha (rueda izquierda más rápida).
   long left = constrain(joyY + joyX, -255, 255);
   long right = constrain(joyY - joyX, -255, 255);
   motorLeft = (int)(left * speed / 255);
@@ -349,7 +362,7 @@ void updateStopLatch() {
 }
 
 // ======================================
-// 8. BATTERY
+// 8. BATERÍA
 // ======================================
 
 void readBattery() {
@@ -366,7 +379,7 @@ void readBattery() {
 }
 
 // ======================================
-// 9. MQTT PUBLISHING
+// 9. PUBLICACIÓN MQTT
 // ======================================
 
 bool publishJson(const char* topic, JsonDocument& doc, bool retained) {
@@ -430,7 +443,7 @@ void publishStatus() {
 }
 
 // ======================================
-// 10. TELEMETRY -> HAPTIC ALERTS
+// 10. TELEMETRÍA -> ALERTAS HÁPTICAS
 // ======================================
 
 bool obstacleActive = false;
@@ -451,7 +464,7 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   bool numeric = value.is<float>() || value.is<int>();
 
   if (strcmp(sensor, "ultrasonic_distance") == 0) {
-    // Invalid readings leave the condition as is; ALERT_HOLD_MS expires it.
+    // Las lecturas inválidas dejan la condición como está; ALERT_HOLD_MS la hace expirar.
     if (!(doc["valid"] | false) || !numeric) return;
     obstacleActive = value.as<float>() < OBSTACLE_CM;
     if (obstacleActive) obstacleSeenMs = millis();
@@ -470,10 +483,10 @@ void updateHapticAlerts() {
 
   if (!obstacle && !gas) return;
   if (now - lastAlertMs < ALERT_REPEAT_MS) return;
-  // User feedback (buttons) has priority; retry on the next loop.
+  // La respuesta al usuario (botones) tiene prioridad; se reintenta en el siguiente ciclo.
   if (vibrationBusy()) return;
 
-  // Alternate when both conditions are active.
+  // Alternar cuando ambas condiciones están activas.
   bool useObstacle = obstacle && (!gas || !lastAlertWasObstacle);
   if (useObstacle) vibrateObstacle();
   else vibrateGas();
@@ -483,7 +496,7 @@ void updateHapticAlerts() {
 }
 
 // ======================================
-// 11. BUTTON ACTIONS
+// 11. ACCIONES DE LOS BOTONES
 // ======================================
 
 void handleButtons() {
@@ -524,7 +537,7 @@ void handleButtons() {
 }
 
 // ======================================
-// 12. PERIODIC PUBLISHING
+// 12. PUBLICACIÓN PERIÓDICA
 // ======================================
 
 void publishPeriodic() {
@@ -541,7 +554,7 @@ void publishPeriodic() {
       publishCamera(camPan, camTilt);
     }
     else if (cameraWasActive) {
-      publishCamera(0, 0);  // one final zero on return to center
+      publishCamera(0, 0);  // un último cero al regresar al centro
     }
     cameraWasActive = cameraActive;
   }
@@ -566,7 +579,7 @@ void connectWiFi() {
       return;
     }
 
-    Serial.println("Tiempo de espera WiFi agotado. Reintentando...");
+    Serial.println("Tiempo de espera de WiFi agotado, reintentando...");
     WiFi.disconnect();
     wifiAttemptActive = false;
   }
@@ -585,11 +598,11 @@ void connectWiFi() {
 }
 
 // ======================================
-// 14. MQTT CONNECTION
+// 14. CONEXIÓN MQTT
 // ======================================
 
-// mqtt.connect() blocks for up to the socket timeout; it only runs every
-// MQTT_RETRY_MS while disconnected, when no commands can be sent anyway.
+// mqtt.connect() se bloquea hasta el tiempo límite del socket; solo se ejecuta cada
+// MQTT_RETRY_MS mientras no hay conexión, cuando de todos modos no se pueden enviar comandos.
 void connectMqtt() {
   if (WiFi.status() != WL_CONNECTED) return;
   if (mqtt.connected()) return;
@@ -599,22 +612,22 @@ void connectMqtt() {
 
   if (mqtt.connect(clientId, TOPIC_REMOTE_STATUS, 0, true, LWT_PAYLOAD)) {
     Serial.println("MQTT conectado");
-    // Disable Nagle: the socket exists only after connect. Sending every 100 ms
-    // over an internet RTT, Nagle would hold each small packet until the
-    // previous one is ACKed.
+    // Desactiva Nagle: el socket solo existe después de connect. Al enviar cada 100 ms
+    // con el RTT de internet, Nagle retendría cada paquete pequeño hasta que el
+    // anterior reciba su ACK.
     wifiClient.setNoDelay(true);
     mqtt.subscribe(TOPIC_TELEMETRY);
     cameraWasActive = false;
     statusDirty = true;
   }
   else {
-    Serial.print("Fallo la conexion MQTT. Codigo: ");
+    Serial.print("Falló la conexión MQTT, estado ");
     Serial.println(mqtt.state());
   }
 }
 
 // ======================================
-// 15. SERIAL DEBUG
+// 15. DEPURACIÓN POR SERIAL
 // ======================================
 
 void printDebug() {
@@ -623,7 +636,7 @@ void printDebug() {
   lastDebugMs = millis();
 
   Serial.printf(
-    "X:%4d Y:%4d | L:%4d R:%4d | vel:%3d | pan:%4d tilt:%4d | stop:%d | bat:%.2f | mqtt:%d\n",
+    "X:%4d Y:%4d | L:%4d R:%4d | vel:%3d | pan:%4d tilt:%4d | paro:%d | bat:%.2f | mqtt:%d\n",
     joyX, joyY, motorLeft, motorRight, speed, camPan, camTilt,
     stopLatched ? 1 : 0, isnan(batteryVolts) ? 0.0f : batteryVolts,
     mqtt.connected() ? 1 : 0
@@ -632,7 +645,7 @@ void printDebug() {
 }
 
 // ======================================
-// 16. SETUP
+// 16. CONFIGURACIÓN (setup)
 // ======================================
 
 void setup() {
@@ -651,7 +664,7 @@ void setup() {
   analogReadResolution(12);
   analogSetAttenuation(ADC_11db);
 
-  // Both joysticks must be released while the centers are measured.
+  // Ambos joysticks deben estar sueltos mientras se miden los centros.
   centerJoyX = calibrateCenter(JOY_X);
   centerJoyY = calibrateCenter(JOY_Y);
   centerCamX = calibrateCenter(CAM_X);
@@ -665,7 +678,7 @@ void setup() {
     (unsigned int)((mac >> 32) & 0xFFFF), (unsigned long)(mac & 0xFFFFFFFF));
 
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // modem sleep adds 100+ ms latency to incoming MQTT (haptic alerts)
+  WiFi.setSleep(false);  // el modem sleep agrega más de 100 ms de latencia a los mensajes MQTT entrantes (alertas hápticas)
 
   mqtt.setServer(MQTT_SERVER, MQTT_PORT);
   mqtt.setCallback(onMqttMessage);
@@ -679,7 +692,7 @@ void setup() {
 }
 
 // ======================================
-// 17. MAIN LOOP (no delay())
+// 17. BUCLE PRINCIPAL (sin delay())
 // ======================================
 
 void loop() {

@@ -1,28 +1,37 @@
 /*
- * Robot firmware (ESP32 DevKit V1)
+ * Firmware del robot (ESP32 DevKit V1)
  *
- * Driven by the handheld remote (firmware/remote_control_mqtt) over MQTT.
- * See firmware/remote_control_mqtt/README.md for the full contract.
+ * Controlado por el control remoto de mano (firmware/remote_control_mqtt) mediante MQTT.
+ * Consulta firmware/remote_control_mqtt/README.md para ver el contrato completo.
  *
- * Subscribes:
+ * Suscripciones:
  *   equipo1/robot/command  {"command":"DRIVE","left":-255..255,"right":-255..255,...,"seq":n}  (10 Hz)
  *                  {"command":"STOP","seq":n}
  *                  {"command":"PATROL","seq":n}
- *   equipo1/robot/camera   {"pan":-255..255,"tilt":-255..255}   (rates, integrated into servo angles)
+ *   equipo1/robot/camera   {"pan":-255..255,"tilt":-255..255}   (velocidades, integradas en los ángulos de los servos)
  *                  {"command":"CENTER"}
- * Publishes:
- *   equipo1/robot/response   {"ok","state","detail","left","right","patrol","uptimeMs"} on change + every 2 s
- *   equipo1/robot/telemetry  {"sensor":"ultrasonic_distance","unit":"cm","valid","value"} at 5 Hz
- *                    {"sensor":"gas","unit":"raw","valid","value","voltage"} at 1 Hz
+ * Publicaciones:
+ *   equipo1/robot/response   {"ok","state","detail","left","right","patrol","uptimeMs"} al cambiar + cada 2 s
+ *   equipo1/robot/telemetry  {"sensor":"ultrasonic_distance","unit":"cm","valid","value"} a 5 Hz
+ *                    {"sensor":"gas","unit":"raw","valid","value","voltage"} a 1 Hz
  *
- * Safety:
- *   - Dead-man: motors stop if no equipo1/robot/command arrives for DEADMAN_MS.
- *   - Motors stop when Wi-Fi or MQTT drops.
- *   - Forward motion is blocked while an obstacle is closer than OBSTACLE_STOP_CM.
- *   - Speed changes are ramped to limit current spikes (brownouts).
+ * Seguridad:
+ *   - Dead-man (solo modo manual): los motores se detienen si no llega ningún
+ *     equipo1/robot/command durante DEADMAN_MS. Si maneja el dashboard ({"source":"dashboard"}),
+ *     se vigilan sus mensajes; los DRIVE en reposo del control remoto no lo interrumpen.
+ *     El modo autónomo sigue sin el control; se detiene con STOP, el joystick o si se pierde la red.
+ *   - Los motores se detienen cuando se pierde la conexión Wi-Fi o MQTT.
+ *   - El avance se bloquea mientras haya un obstáculo a menos de OBSTACLE_STOP_CM.
+ *   - PATROL (modo autónomo) avanza en línea recta, baja la velocidad al acercarse a un
+ *     obstáculo y, a menos de PATROL_STOP_CM, gira a la derecha en pasos cortos hasta tener
+ *     más de PATROL_CLEAR_CM libres; repite hasta que se cancela. Si tras una vuelta completa
+ *     no encuentra salida, se detiene.
+ *     Sin eco (nada a menos de ~2 m) avanza a velocidad reducida; sin ninguna medición
+ *     reciente no avanza.
+ *   - Los cambios de velocidad se aplican en rampa para limitar picos de corriente (brownouts).
  *
- * Libraries: PubSubClient, ArduinoJson 7.x, ESP32Servo, wifi_secrets (shared).
- * Everything runs on millis(); loop() never calls delay().
+ * Bibliotecas: PubSubClient, ArduinoJson 7.x, ESP32Servo, wifi_secrets (compartida).
+ * Todo funciona con millis(); loop() nunca llama a delay().
  */
 
 #include <Arduino.h>
@@ -34,7 +43,7 @@
 #include <wifi_secrets.h>
 
 // ======================================
-// 1. NETWORK
+// 1. RED
 // ======================================
 
 const char* MQTT_SERVER = "broker.hivemq.com";
@@ -48,20 +57,24 @@ const char* TOPIC_TELEMETRY = "equipo1/robot/telemetry";
 const uint32_t WIFI_RETRY_MS = 5000;
 const uint32_t WIFI_CONNECT_TIMEOUT_MS = 15000;
 const uint32_t MQTT_RETRY_MS = 3000;
+// Potencia de transmisión reducida: el pico de corriente al conectar el Wi-Fi provocaba
+// brownouts con la alimentación actual. Subirla (p. ej. WIFI_POWER_19_5dBm) si la señal no alcanza.
+const wifi_power_t WIFI_TX_POWER = WIFI_POWER_8_5dBm;
 
 // ======================================
-// 2. PINS
+// 2. PINES
 // ======================================
 
-// Camera servos
-const uint8_t PIN_SERVO_PAN = 18;   // servo1
-const uint8_t PIN_SERVO_TILT = 19;  // servo2
+// Servos de la cámara
+// Según el cableado actual, el servo que inclina la cámara está en GPIO18 y el de la base en GPIO19.
+const uint8_t PIN_SERVO_PAN = 19;   // servo2: base, gira la cámara a izquierda/derecha
+const uint8_t PIN_SERVO_TILT = 18;  // servo1: inclina la cámara arriba/abajo
 
-// Ultrasonic HC-SR04
+// Ultrasónico HC-SR04
 const uint8_t PIN_TRIG = 23;
 const uint8_t PIN_ECHO = 22;
 
-// L298N: channel A (2 motors in parallel) and channel B (2 motors in parallel)
+// L298N: canal A (2 motores en paralelo) y canal B (2 motores en paralelo)
 const uint8_t PIN_ENA = 26;
 const uint8_t PIN_IN1 = 27;
 const uint8_t PIN_IN2 = 14;
@@ -69,86 +82,97 @@ const uint8_t PIN_IN3 = 13;
 const uint8_t PIN_IN4 = 16;
 const uint8_t PIN_ENB = 17;
 
-// MQ gas sensor (ADC1, works with Wi-Fi on). Max 3.3 V on the pin.
+// Sensor de gas MQ (ADC1, funciona con el Wi-Fi encendido). Máximo 3.3 V en el pin.
 const uint8_t PIN_MQ = 34;
 
 // ======================================
-// 3. TUNING
+// 3. AJUSTES
 // ======================================
 
-// Wiring orientation. If the robot drives backwards, flip INVERT_*.
-// If turning is mirrored (joystick right turns left), flip LEFT_IS_CHANNEL_A.
+// Orientación del cableado. Si el robot avanza en reversa, invierte INVERT_*.
+// Si el giro sale reflejado (joystick a la derecha gira a la izquierda), invierte LEFT_IS_CHANNEL_A.
+// Verificado con el dashboard: con el frente en el lado del ultrasónico, el canal A es la rueda izquierda.
 const bool LEFT_IS_CHANNEL_A = true;
-const bool INVERT_CHANNEL_A = false;
-const bool INVERT_CHANNEL_B = false;
+// Ambos canales invertidos: el frente del robot es el lado del sensor ultrasónico.
+const bool INVERT_CHANNEL_A = true;
+const bool INVERT_CHANNEL_B = true;
 
-// Commands with |value| <= DEADBAND are treated as 0. Above it, PWM starts at
-// MIN_PWM so the motors do not hum without moving at low joystick deflection.
+// Los comandos con |valor| <= DEADBAND se tratan como 0. Por encima, el PWM empieza en
+// MIN_PWM para que los motores no zumben sin moverse con poca inclinación del joystick.
 const int DRIVE_DEADBAND = 12;
 const int MIN_PWM = 90;
 
-// Ramp: max PWM change per MOTOR_UPDATE_MS (0 -> 255 in ~60 ms).
+// Rampa: cambio máximo de PWM por MOTOR_UPDATE_MS (0 -> 255 en ~60 ms).
 const uint32_t MOTOR_UPDATE_MS = 10;
 const int RAMP_STEP = 45;
 
-// Dead-man: stop if the remote goes silent (it sends DRIVE at 10 Hz).
+// Dead-man: detenerse si el control remoto deja de transmitir (envía DRIVE a 10 Hz).
 const uint32_t DEADMAN_MS = 500;
-// After this much silence, any seq is accepted (remote rebooted).
+// Tras este tiempo sin mensajes se acepta cualquier seq (el control remoto se reinició).
 const uint32_t SEQ_RESET_GAP_MS = 1000;
 
-// Obstacle guard
+// Protección contra obstáculos
 const bool OBSTACLE_GUARD = true;
 const float OBSTACLE_STOP_CM = 20.0f;
 const uint32_t DISTANCE_FRESH_MS = 500;
 
-// Ultrasonic
+// Ultrasónico
 const uint32_t ULTRASONIC_INTERVAL_MS = 200;
-const uint32_t ULTRASONIC_TIMEOUT_US = 12000;  // ~2 m, keeps the blocking read short
+const uint32_t ULTRASONIC_TIMEOUT_US = 12000;  // ~2 m, mantiene corta la lectura bloqueante
 const float ULTRASONIC_MAX_CM = 200.0f;
 
 // Gas
 const uint32_t GAS_INTERVAL_MS = 1000;
 const int GAS_SAMPLES = 8;
 
-// Camera servos
+// Servos de la cámara
 const uint32_t CAMERA_UPDATE_MS = 20;
-const uint32_t CAMERA_RATE_TIMEOUT_MS = 300;  // rate falls to 0 if messages stop
-const float CAMERA_MAX_DEG_PER_S = 90.0f;     // at full joystick deflection
+const uint32_t CAMERA_RATE_TIMEOUT_MS = 300;  // la velocidad cae a 0 si dejan de llegar mensajes
+const float CAMERA_MAX_DEG_PER_S = 90.0f;     // con el joystick a fondo
 const int CAMERA_RATE_DEADBAND = 15;
 const bool INVERT_PAN = false;
 const bool INVERT_TILT = false;
 const float PAN_MIN = 0, PAN_MAX = 180, PAN_CENTER = 90;
 const float TILT_MIN = 30, TILT_MAX = 150, TILT_CENTER = 90;
+// Tiempo para que cada servo llegue al centro al arrancar antes de conectar el siguiente.
+const uint32_t SERVO_SETTLE_MS = 500;
 
-// Status heartbeat on equipo1/robot/response
+// Latido de estado en equipo1/robot/response
 const uint32_t STATUS_HEARTBEAT_MS = 2000;
 
 // ======================================
-// 4. PATROL ROUTINE (rectangle)
+// 4. RUTINA DE PATRULLA (avanzar hasta un obstáculo, girar a la derecha, repetir)
 // ======================================
-
-struct PatrolStep {
-  int left;
-  int right;
-  uint32_t durationMs;
-};
 
 const int PATROL_SPEED = 180;
-const uint32_t PATROL_FORWARD_MS = 2000;
-const uint32_t PATROL_TURN_MS = 650;
+// Giro a la derecha en pasos cortos hasta encontrar camino libre: tras cada paso se detiene,
+// toma una lectura nueva y sigue girando mientras haya algo a menos de PATROL_CLEAR_CM.
+const uint32_t PATROL_TURN_STEP_MS = 250;  // duración de cada paso de giro; ajustar sobre el piso real
+const int PATROL_MAX_TURN_STEPS = 24;      // ~una vuelta completa; si no hay salida, se detiene
+// Tiempo para que el robot se detenga antes de aceptar una lectura (la rampa tarda ~60 ms).
+const uint32_t PATROL_SETTLE_MS = 100;
+// El ultrasónico mide cada 200 ms: el umbral deja margen para lo avanzado entre lecturas.
+const float PATROL_STOP_CM = 35.0f;    // girar por debajo de esta distancia
+// Mayor que PATROL_STOP_CM (histéresis): el cono del ultrasónico (~30°) todavía ve el borde
+// del obstáculo tras un giro corto, así que solo se avanza con este margen libre.
+const float PATROL_CLEAR_CM = 50.0f;
+const float PATROL_SLOW_CM = 80.0f;    // por debajo, la velocidad baja en proporción a la distancia
+const int PATROL_SLOW_SPEED = 110;     // velocidad al llegar a PATROL_STOP_CM (>= MIN_PWM)
+// Sin eco = nada a menos de ~2 m. Se avanza, pero con cautela: una pared en ángulo
+// también puede desviar el eco.
+const int PATROL_NO_ECHO_SPEED = 140;
+// Pausa antes de empezar a girar.
 const uint32_t PATROL_PAUSE_MS = 400;
 
-const PatrolStep PATROL_STEPS[] = {
-  { PATROL_SPEED,  PATROL_SPEED, PATROL_FORWARD_MS},
-  { 0,             0,            PATROL_PAUSE_MS},
-  { PATROL_SPEED, -PATROL_SPEED, PATROL_TURN_MS},
-  { 0,             0,            PATROL_PAUSE_MS},
+enum PatrolPhase {
+  PATROL_FORWARD,       // avanzar recto mientras una lectura reciente indique que el camino está libre
+  PATROL_PAUSE_BEFORE,  // detenerse antes de girar
+  PATROL_TURN,          // un paso de giro a la derecha sobre su eje
+  PATROL_SCAN,          // detenerse, esperar una lectura nueva y decidir: otro paso o avanzar
 };
-const size_t PATROL_STEP_COUNT = sizeof(PATROL_STEPS) / sizeof(PATROL_STEPS[0]);
-const int PATROL_LAPS = 4;  // 4 sides = one rectangle
 
 // ======================================
-// 5. STATE
+// 5. ESTADO
 // ======================================
 
 WiFiClient wifiClient;
@@ -156,10 +180,10 @@ PubSubClient mqtt(wifiClient);
 Servo servoPan;
 Servo servoTilt;
 
-// Drive commands (-255..255): requested by the remote / patrol
+// Comandos de manejo (-255..255): solicitados por el control remoto / la patrulla
 int targetLeft = 0;
 int targetRight = 0;
-// Ramped values actually applied
+// Valores con rampa realmente aplicados
 int appliedLeft = 0;
 int appliedRight = 0;
 bool obstacleBlocked = false;
@@ -169,10 +193,16 @@ bool commandSeen = false;
 uint32_t lastSeq = 0;
 bool haveSeq = false;
 
+// Manejo desde el dashboard ({"source":"dashboard"}, sin seq): mientras esté activo, el
+// dead-man vigila sus mensajes y no los del control remoto.
+bool dashboardDriving = false;
+unsigned long lastDashboardMs = 0;
+
 bool patrolActive = false;
-size_t patrolIndex = 0;
-int patrolLap = 0;
-unsigned long patrolStepStartedMs = 0;
+PatrolPhase patrolPhase = PATROL_FORWARD;
+unsigned long patrolPhaseStartedMs = 0;
+bool patrolWaitingSensor = false;
+int patrolTurnSteps = 0;
 
 float distanceCm = 0;
 bool distanceValid = false;
@@ -201,7 +231,7 @@ bool wifiAttemptActive = false;
 bool wasWiFiConnected = false;
 
 // ======================================
-// 6. MOTORS
+// 6. MOTORES
 // ======================================
 
 int shapePwm(int magnitude) {
@@ -232,7 +262,7 @@ void applyMotors(int left, int right) {
   driveChannel(PIN_ENB, PIN_IN3, PIN_IN4, INVERT_CHANNEL_B, b);
 }
 
-// Immediate stop, no ramp.
+// Paro inmediato, sin rampa.
 void hardStopMotors() {
   targetLeft = targetRight = 0;
   appliedLeft = appliedRight = 0;
@@ -244,11 +274,18 @@ int rampToward(int current, int target) {
   return current + delta;
 }
 
+// Un eco válido medido dentro de DISTANCE_FRESH_MS.
+bool distanceFresh() {
+  return distanceValid && millis() - distanceAtMs < DISTANCE_FRESH_MS;
+}
+
+// Una medición reciente, haya tenido eco o no.
+bool measurementFresh() {
+  return distanceAtMs != 0 && millis() - distanceAtMs < DISTANCE_FRESH_MS;
+}
+
 bool obstacleAhead() {
-  return OBSTACLE_GUARD &&
-    distanceValid &&
-    millis() - distanceAtMs < DISTANCE_FRESH_MS &&
-    distanceCm < OBSTACLE_STOP_CM;
+  return OBSTACLE_GUARD && distanceFresh() && distanceCm < OBSTACLE_STOP_CM;
 }
 
 void updateMotors() {
@@ -258,7 +295,7 @@ void updateMotors() {
   int left = targetLeft;
   int right = targetRight;
 
-  // Block net-forward motion near an obstacle; spinning and reversing stay allowed.
+  // Bloquea el avance neto cerca de un obstáculo; girar sobre el eje y retroceder siguen permitidos.
   obstacleBlocked = obstacleAhead() && (left + right) > 0;
   if (obstacleBlocked) {
     left = 0;
@@ -276,7 +313,7 @@ void updateMotors() {
 }
 
 // ======================================
-// 7. STATUS
+// 7. REPORTE DE ESTADO
 // ======================================
 
 void publishStatus(const char* state, const char* detail = nullptr) {
@@ -308,7 +345,7 @@ const char* currentState() {
   return "IDLE";
 }
 
-// Publish when the state changes, plus a slow heartbeat.
+// Publica cuando cambia el estado, además de un latido lento.
 void updateStatus() {
   const char* state = currentState();
   bool changed = lastPublishedState != state;
@@ -320,55 +357,108 @@ void updateStatus() {
 
 void stopRobot(const char* state, const char* detail) {
   patrolActive = false;
+  dashboardDriving = false;
   hardStopMotors();
   publishStatus(state, detail);
 }
 
 // ======================================
-// 8. PATROL
+// 8. PATRULLA
 // ======================================
 
-void startPatrolStep(size_t index) {
-  patrolIndex = index;
-  patrolStepStartedMs = millis();
-  targetLeft = PATROL_STEPS[index].left;
-  targetRight = PATROL_STEPS[index].right;
+void setPatrolPhase(PatrolPhase phase) {
+  patrolPhase = phase;
+  patrolPhaseStartedMs = millis();
+  if (phase == PATROL_TURN) {
+    targetLeft = PATROL_SPEED;    // izquierda adelante, derecha atrás = giro a la derecha
+    targetRight = -PATROL_SPEED;
+  } else {
+    targetLeft = 0;               // PATROL_FORWARD fija su velocidad en updatePatrol()
+    targetRight = 0;
+  }
+}
+
+// Ajuste automático de velocidad según la distancia libre al frente.
+int patrolSpeed() {
+  if (!distanceValid) return PATROL_NO_ECHO_SPEED;
+  if (distanceCm >= PATROL_SLOW_CM) return PATROL_SPEED;
+  float t = (distanceCm - PATROL_STOP_CM) / (PATROL_SLOW_CM - PATROL_STOP_CM);
+  return PATROL_SLOW_SPEED + (int)(t * (PATROL_SPEED - PATROL_SLOW_SPEED));
 }
 
 void startPatrol() {
   patrolActive = true;
-  patrolLap = 0;
-  startPatrolStep(0);
-  publishStatus("PATROL", "Patrol started");
+  dashboardDriving = false;
+  patrolWaitingSensor = false;
+  patrolTurnSteps = 0;
+  setPatrolPhase(PATROL_FORWARD);
+  publishStatus("PATROL", "Modo autónomo iniciado");
 }
 
+// Se ejecuta hasta que la cancela el joystick, STOP o el tiempo límite del dead-man.
 void updatePatrol() {
   if (!patrolActive) return;
+  uint32_t elapsed = millis() - patrolPhaseStartedMs;
 
-  const PatrolStep& step = PATROL_STEPS[patrolIndex];
-  bool forwardStep = step.left > 0 && step.right > 0;
-  bool timeUp = millis() - patrolStepStartedMs >= step.durationMs;
-
-  // Cut a forward leg short when an obstacle shows up: go straight to the turn.
-  if (!timeUp && !(forwardStep && obstacleAhead())) return;
-
-  size_t next = patrolIndex + 1;
-  if (next >= PATROL_STEP_COUNT) {
-    next = 0;
-    patrolLap++;
-    if (patrolLap >= PATROL_LAPS) {
-      stopRobot("IDLE", "Patrol finished");
-      return;
+  switch (patrolPhase) {
+    case PATROL_FORWARD: {
+      // Sin ninguna medición reciente (con o sin eco) nunca avanzar a ciegas.
+      bool waiting = !measurementFresh();
+      if (waiting != patrolWaitingSensor) {
+        patrolWaitingSensor = waiting;
+        publishStatus("PATROL", waiting ? "Esperando lectura ultrasónica" : "Lectura ultrasónica OK");
+      }
+      if (waiting) {
+        targetLeft = 0;
+        targetRight = 0;
+      } else if (distanceValid && distanceCm < PATROL_STOP_CM) {
+        setPatrolPhase(PATROL_PAUSE_BEFORE);
+      } else {
+        int speed = patrolSpeed();
+        targetLeft = speed;
+        targetRight = speed;
+      }
+      break;
+    }
+    case PATROL_PAUSE_BEFORE:
+      if (elapsed >= PATROL_PAUSE_MS) setPatrolPhase(PATROL_TURN);
+      break;
+    case PATROL_TURN:
+      if (elapsed >= PATROL_TURN_STEP_MS) {
+        patrolTurnSteps++;
+        setPatrolPhase(PATROL_SCAN);
+      }
+      break;
+    case PATROL_SCAN: {
+      // Solo cuenta una lectura tomada con el robot ya detenido.
+      bool newReading = elapsed >= PATROL_SETTLE_MS &&
+                        distanceAtMs >= patrolPhaseStartedMs + PATROL_SETTLE_MS;
+      if (newReading) {
+        if (distanceValid && distanceCm < PATROL_CLEAR_CM) {
+          if (patrolTurnSteps >= PATROL_MAX_TURN_STEPS) {
+            stopRobot("STOP", "Patrulla: sin camino libre tras una vuelta completa");
+          } else {
+            setPatrolPhase(PATROL_TURN);
+          }
+        } else {
+          patrolTurnSteps = 0;
+          setPatrolPhase(PATROL_FORWARD);
+        }
+      } else if (elapsed >= PATROL_SETTLE_MS + DISTANCE_FRESH_MS) {
+        // Sin lecturas nuevas: FORWARD no avanza a ciegas y reporta que espera al sensor.
+        patrolTurnSteps = 0;
+        setPatrolPhase(PATROL_FORWARD);
+      }
+      break;
     }
   }
-  startPatrolStep(next);
 }
 
 // ======================================
-// 9. MQTT MESSAGES
+// 9. MENSAJES MQTT
 // ======================================
 
-// Returns false if the message is older than the last one accepted.
+// Devuelve false si el mensaje es más antiguo que el último aceptado.
 bool acceptSeq(JsonDocument& doc, unsigned long now) {
   if (!doc["seq"].is<uint32_t>()) return true;
 
@@ -384,7 +474,7 @@ bool acceptSeq(JsonDocument& doc, unsigned long now) {
 
 void handleCommand(JsonDocument& doc) {
   if (!doc["command"].is<const char*>()) {
-    publishStatus("ERROR", "Missing \"command\" string");
+    publishStatus("ERROR", "Falta el texto \"command\"");
     return;
   }
 
@@ -401,24 +491,36 @@ void handleCommand(JsonDocument& doc) {
     int left = constrain(doc["left"] | 0, -255, 255);
     int right = constrain(doc["right"] | 0, -255, 255);
     bool idle = abs(left) <= DRIVE_DEADBAND && abs(right) <= DRIVE_DEADBAND;
+    bool fromDashboard = doc["source"] == "dashboard";
+
+    if (fromDashboard) {
+      lastDashboardMs = now;
+      dashboardDriving = !idle;
+    }
+    else if (dashboardDriving) {
+      // El control remoto envía DRIVE en reposo a 10 Hz: no debe pisar al dashboard.
+      // Mover el joystick sí toma el control.
+      if (idle) return;
+      dashboardDriving = false;
+    }
 
     if (patrolActive) {
-      if (idle) return;  // centered joystick keeps the patrol running
+      if (idle) return;  // con el joystick centrado la patrulla sigue en marcha
       patrolActive = false;
-      publishStatus("DRIVE", "Patrol cancelled by joystick");
+      publishStatus("DRIVE", "Modo autónomo cancelado por manejo manual");
     }
 
     targetLeft = idle ? 0 : left;
     targetRight = idle ? 0 : right;
   }
   else if (command == "STOP") {
-    stopRobot("STOP", "Stop button");
+    stopRobot("STOP", "Botón de paro");
   }
   else if (command == "PATROL") {
     if (!patrolActive) startPatrol();
   }
   else {
-    String detail = "Unknown command: " + command;
+    String detail = "Comando desconocido: " + command;
     publishStatus("ERROR", detail.c_str());
   }
 }
@@ -448,7 +550,7 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   DeserializationError error = deserializeJson(doc, payload, length);
 
   if (error || !doc.is<JsonObject>()) {
-    publishStatus("ERROR", "Payload must be a JSON object");
+    publishStatus("ERROR", "El payload debe ser un objeto JSON");
     return;
   }
 
@@ -461,7 +563,7 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
 }
 
 // ======================================
-// 10. CAMERA SERVOS
+// 10. SERVOS DE LA CÁMARA
 // ======================================
 
 void writeServos() {
@@ -498,7 +600,7 @@ void updateCamera() {
 }
 
 // ======================================
-// 11. SENSORS / TELEMETRY
+// 11. SENSORES / TELEMETRÍA
 // ======================================
 
 bool readUltrasonic(float& cm) {
@@ -550,7 +652,7 @@ void updateGas() {
   for (int i = 0; i < GAS_SAMPLES; i++) sum += analogRead(PIN_MQ);
   int raw = sum / GAS_SAMPLES;
 
-  // Uncalibrated: raw ADC (0-4095). Replace with ppm once the sensor is calibrated.
+  // Sin calibrar: ADC crudo (0-4095). Reemplazar por ppm cuando el sensor esté calibrado.
   JsonDocument doc;
   doc["sensor"] = "gas";
   doc["unit"] = "raw";
@@ -562,7 +664,7 @@ void updateGas() {
 }
 
 // ======================================
-// 12. WIFI / MQTT CONNECTION
+// 12. CONEXIÓN WIFI / MQTT
 // ======================================
 
 void connectWiFi() {
@@ -573,7 +675,7 @@ void connectWiFi() {
 
   if (wifiAttemptActive) {
     if (millis() - wifiAttemptStartedMs < WIFI_CONNECT_TIMEOUT_MS) return;
-    Serial.println("Wi-Fi timeout, retrying...");
+    Serial.println("Tiempo de espera de Wi-Fi agotado, reintentando...");
     WiFi.disconnect();
     wifiAttemptActive = false;
   }
@@ -584,9 +686,10 @@ void connectWiFi() {
   wifiAttemptStartedMs = millis();
   wifiAttemptActive = true;
 
-  Serial.print("Connecting to Wi-Fi: ");
+  Serial.print("Conectando a Wi-Fi: ");
   Serial.println(WIFI_SSID);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  WiFi.setTxPower(WIFI_TX_POWER);
 }
 
 void connectMqtt() {
@@ -599,39 +702,46 @@ void connectMqtt() {
   const char* willPayload = "{\"ok\":false,\"state\":\"OFFLINE\"}";
 
   if (mqtt.connect(clientId.c_str(), nullptr, nullptr, TOPIC_RESPONSE, 0, false, willPayload)) {
-    Serial.println("MQTT connected");
-    // Disable Nagle: the socket exists only after connect. Sending every 100 ms
-    // over an internet RTT, Nagle would hold each small packet until the
-    // previous one is ACKed.
+    Serial.println("MQTT conectado");
+    // Desactiva Nagle: el socket solo existe después de connect. Al enviar cada 100 ms
+    // con el RTT de internet, Nagle retendría cada paquete pequeño hasta que el
+    // anterior reciba su ACK.
     wifiClient.setNoDelay(true);
     mqtt.subscribe(TOPIC_CMD, 0);
     mqtt.subscribe(TOPIC_CAMERA, 0);
     haveSeq = false;
-    publishStatus("ONLINE", "MQTT ready");
+    publishStatus("ONLINE", "MQTT listo");
   }
   else {
-    Serial.print("MQTT connect failed, state ");
+    Serial.print("Falló la conexión MQTT, estado ");
     Serial.println(mqtt.state());
   }
 }
 
 // ======================================
-// 13. SETUP
+// 13. CONFIGURACIÓN (setup)
 // ======================================
 
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println("\n=== ROBOT STARTING ===");
+  Serial.println("\n=== INICIANDO ROBOT ===");
 
-  // Servos first so they take their PWM timers before the motor PWM.
+  // Primero los servos, para que tomen sus temporizadores PWM antes que el PWM de los motores.
   ESP32PWM::allocateTimer(0);
   ESP32PWM::allocateTimer(1);
   servoPan.setPeriodHertz(50);
   servoTilt.setPeriodHertz(50);
+  // Un servo a la vez: si los dos se mueven juntos al centro, el pico de corriente
+  // provoca un brownout. Solo setup() espera; loop() sigue sin delay().
   servoPan.attach(PIN_SERVO_PAN, 500, 2400);
+  servoPan.write((int)roundf(panAngle));
+  writtenPan = (int)roundf(panAngle);
+  delay(SERVO_SETTLE_MS);
   servoTilt.attach(PIN_SERVO_TILT, 500, 2400);
-  writeServos();
+  servoTilt.write((int)roundf(tiltAngle));
+  writtenTilt = (int)roundf(tiltAngle);
+  delay(SERVO_SETTLE_MS);
 
   pinMode(PIN_ENA, OUTPUT);
   pinMode(PIN_IN1, OUTPUT);
@@ -648,18 +758,18 @@ void setup() {
   analogReadResolution(12);
 
   WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);  // modem sleep adds 100+ ms latency to incoming MQTT
+  WiFi.setSleep(false);  // el modem sleep agrega más de 100 ms de latencia a los mensajes MQTT entrantes
 
   mqtt.setServer(MQTT_SERVER, MQTT_PORT);
   mqtt.setCallback(onMqttMessage);
   mqtt.setKeepAlive(5);
   mqtt.setSocketTimeout(3);
 
-  Serial.println("Waiting for Wi-Fi and MQTT...");
+  Serial.println("Esperando Wi-Fi y MQTT...");
 }
 
 // ======================================
-// 14. LOOP
+// 14. BUCLE PRINCIPAL (loop)
 // ======================================
 
 void loop() {
@@ -668,13 +778,13 @@ void loop() {
     appliedLeft != 0 || appliedRight != 0;
 
   if (!online && moving) {
-    stopRobot("STOP", "Connection lost");
+    stopRobot("STOP", "Conexión perdida");
   }
 
   connectWiFi();
   if (WiFi.status() == WL_CONNECTED && !wasWiFiConnected) {
     wasWiFiConnected = true;
-    Serial.print("Wi-Fi connected. IP: ");
+    Serial.print("Wi-Fi conectado. IP: ");
     Serial.println(WiFi.localIP());
   }
   else if (WiFi.status() != WL_CONNECTED) {
@@ -684,8 +794,14 @@ void loop() {
   connectMqtt();
   if (mqtt.connected()) mqtt.loop();
 
-  if (moving && commandSeen && millis() - lastCommandMs > DEADMAN_MS) {
-    stopRobot("STOP", "Dead-man: remote silent");
+  // Dead-man solo en modo manual: el modo autónomo no depende de que el control transmita.
+  if (moving && !patrolActive && commandSeen) {
+    if (dashboardDriving) {
+      if (millis() - lastDashboardMs > DEADMAN_MS) stopRobot("STOP", "Dead-man: el dashboard dejó de enviar");
+    }
+    else if (millis() - lastCommandMs > DEADMAN_MS) {
+      stopRobot("STOP", "Dead-man: el control remoto no responde");
+    }
   }
 
   updatePatrol();

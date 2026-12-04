@@ -7,6 +7,9 @@ dependencies = [
     "numpy==2.5.4",
     "opencv-python==5.0.0.93",
     "paho-mqtt==2.2.0",
+    "torch==2.15.0",
+    "torchvision==0.29.1",
+    "ultralytics==8.4.203",
 ]
 
 [tool.uv]
@@ -20,3 +23,14 @@ dev = [
 [tool.pytest.ini_options]
 pythonpath = ["."]
 testpaths = ["tests"]
+
+# PyTorch con CUDA 13.2 en Windows/Linux: usa la GPU NVIDIA si existe y, si no, corre en CPU
+# (crack_model.py elige el dispositivo al iniciar). En macOS no hay CUDA: se usa el paquete de PyPI.
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu132", marker = "sys_platform != 'darwin'" }]
+torchvision = [{ index = "pytorch-cu132", marker = "sys_platform != 'darwin'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true

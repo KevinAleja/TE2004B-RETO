@@ -1,4 +1,4 @@
-"""Proof of concept: run a crack segmentation model and emit robot/vision JSON."""
+"""Prueba de concepto: ejecuta un modelo de segmentación de grietas y emite JSON de robot/vision."""
 import argparse
 import json
 import time
@@ -24,7 +24,7 @@ def build_message(result, elapsed_ms):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("source", type=Path, help="Image file or folder")
+    parser.add_argument("source", type=Path, help="Archivo de imagen o carpeta")
     parser.add_argument("--weights", default="weights/yolov8n-crack.pt")
     parser.add_argument("--imgsz", type=int, default=640)
     parser.add_argument("--conf", type=float, default=0.25)
@@ -48,7 +48,7 @@ def main():
         print(json.dumps({"image": image.name, **build_message(result, elapsed_ms)}))
 
     if len(timings) > 1:
-        # The first call includes model warm-up, so it is left out of the summary.
+        # La primera llamada incluye el calentamiento del modelo, así que se deja fuera del resumen.
         steady = timings[1:]
         print(f"images={len(images)} median_ms={np.median(steady):.1f} p95_ms={np.percentile(steady, 95):.1f}")
 
@@ -57,4 +57,4 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("User interrupted, exiting...")
+        print("Interrumpido por el usuario, saliendo...")
