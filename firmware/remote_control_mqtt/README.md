@@ -28,6 +28,15 @@ dashboard de Node-RED se suscriben.
 La dirección de los ejes se puede invertir con `INVERT_JOY_X`, `INVERT_JOY_Y`,
 `INVERT_CAM_X`, `INVERT_CAM_Y`.
 
+El shield de manejo está montado girado 90°. `SWAP_JOY_AXES = true` intercambia sus ejes
+(JOY_X pasa a ser adelante/atrás y JOY_Y el giro); el giro sale con el signo opuesto,
+así que `INVERT_JOY_X = true`. Las inversiones se aplican después del intercambio. Si el
+shield vuelve a su posición original, pon `SWAP_JOY_AXES` en `false`.
+
+El joystick de cámara (KY-023) también está girado 90°. `SWAP_CAM_AXES = true` hace que
+CAM_Y (GPIO33) sea el pan y CAM_X (GPIO32) el tilt; con el montaje actual el tilt ya sale
+con el signo correcto, así que `INVERT_CAM_Y = false`. Igual que en el manejo, las inversiones se aplican después del intercambio.
+
 ## Contrato MQTT
 
 | Tópico | Dirección | QoS / retain | Payload |
@@ -50,15 +59,19 @@ Notas sobre los campos:
 
 ### Comportamiento esperado del robot (para la reescritura del firmware del robot)
 
-- Dead-man: detener los motores si no llega ningún `equipo1/robot/command` durante ~500 ms.
+- Dead-man (solo en modo manual): detener los motores si no llega ningún `equipo1/robot/command`
+  durante ~500 ms. El modo autónomo no depende de que el control transmita.
+- Dashboard: los comandos con `"source":"dashboard"` (sin `seq`) también manejan el robot. Mientras
+  el dashboard maneja, el dead-man vigila sus mensajes y los DRIVE en reposo del control remoto
+  se ignoran; un DRIVE del control distinto de cero toma el control.
 - `STOP`: detenerse de inmediato. Después, el control remoto se bloquea: sigue enviando DRIVE
   con `left`/`right` = 0 hasta que el joystick de manejo haya permanecido centrado durante
   300 ms (`STOP_RELEASE_CENTER_MS`).
-- `PATROL`: iniciar la rutina de patrullaje. El robot avanza recto; cuando el sensor
-  ultrasónico detecta un obstáculo a menos de 20 cm (`OBSTACLE_STOP_CM`), se detiene, gira
-  a la derecha y vuelve a avanzar, hasta que se cancele. Sin una lectura ultrasónica válida
-  y reciente (nada a menos de ~2 m o un sensor desconectado) no avanza: espera quieto a
-  tener lectura. Los mensajes DRIVE con `left`/`right` = 0
+- `PATROL`: iniciar el modo autónomo. El robot avanza recto y baja la velocidad entre
+  80 y 35 cm (`PATROL_SLOW_CM`, `PATROL_STOP_CM`); a menos de 35 cm se detiene, gira a la
+  derecha y vuelve a avanzar, hasta que se cancele. Sin eco (nada a menos de ~2 m) avanza a
+  velocidad reducida (`PATROL_NO_ECHO_SPEED`); si el sensor deja de medir, espera quieto.
+  Los mensajes DRIVE con `left`/`right` = 0
   siguen llegando a 10 Hz durante el patrullaje, por lo que no deben cancelarlo; un
   DRIVE distinto de cero o un STOP sí deben hacerlo.
 

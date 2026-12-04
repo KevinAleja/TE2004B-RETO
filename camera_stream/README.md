@@ -26,9 +26,11 @@ uv run stream_server.py --source http://192.168.1.60:81/stream
 # o con una variable de entorno (PowerShell: $env:CAMERA_URL = "...")
 CAMERA_URL=http://192.168.1.60:81/stream uv run stream_server.py
 
-# Webcam de la laptop (índice 0), o un patrón de prueba sintético sin hardware
-uv run stream_server.py --source 0
-uv run stream_server.py --source test
+# Webcam de la laptop (índice 0), o un patrón de prueba sintético sin hardware.
+# --rotate none: por defecto se rota 90° a la izquierda (ccw) para corregir la cámara
+# del robot, montada de lado. Otros valores: cw, 180.
+uv run stream_server.py --source 0 --rotate none
+uv run stream_server.py --source test --rotate none
 
 # Iniciar con un filtro (un mensaje retenido en equipo1/robot/vision/filter lo sobrescribe)
 uv run stream_server.py --source test --filter yolo

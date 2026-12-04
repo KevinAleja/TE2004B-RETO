@@ -117,7 +117,7 @@ class CrackDetector:
     def _load(self):
         try:
             if not self.weights.is_file():
-                raise FileNotFoundError(f"no se encontraron los pesos {self.weights}")
+                raise FileNotFoundError(f"no se encontro el modelo {self.weights}")
             started = time.perf_counter()
             self.device = self._resolve_device(self.requested_device)
             print(f"Cargando modelo {self.weights.name} en {self.device} (imgsz={self.imgsz}, conf={self.conf})...")

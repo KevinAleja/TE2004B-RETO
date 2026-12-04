@@ -2,9 +2,11 @@
  * Control remoto de mano para el robot MQTT (ESP32 DevKit V1).
  *
  * Hardware
- *   Joystick de manejo (shield SparkFun): JOY_X=34 (giro), JOY_Y=35 (adelante/atrás)
+ *   Joystick de manejo (shield SparkFun): JOY_X=34, JOY_Y=35. El shield está girado 90°:
+ *     con SWAP_JOY_AXES, JOY_X es adelante/atrás y JOY_Y es el giro.
  *   Botones (INPUT_PULLUP, presionado = LOW): STOP=26, SPEED-=27, SPEED+=14, PATROL=13
- *   Joystick de cámara (KY-023): CAM_X=32 (pan), CAM_Y=33 (tilt), CAM_SW=25 (clic = centrar)
+ *   Joystick de cámara (KY-023): CAM_X=32, CAM_Y=33, CAM_SW=25 (clic = centrar). Está girado
+ *     90°: con SWAP_CAM_AXES, CAM_Y es el pan y CAM_X el tilt.
  *   Motores de vibración: izquierdo=19, derecho=18
  *   Divisor de batería 100k/100k en GPIO36 (VP): V de batería = voltios del ADC * 2
  *
@@ -36,15 +38,6 @@
  *        "battery":volts|null,"rssi":dBm,"uptimeMs":n}
  *     Última voluntad (retenida): {"state":"offline"}
  *
- *   equipo1/robot/telemetry    Suscrito. Alertas hápticas:
- *     {"sensor":"ultrasonic_distance","valid":true,"value":<cm>} con
- *     value < OBSTACLE_CM, y {"sensor":"gas","value":<ppm>} con
- *     value >= GAS_ALERT_PPM. El patrón se repite como máximo cada
- *     ALERT_REPEAT_MS mientras persiste la condición.
- *
- * Bibliotecas: PubSubClient (Nick O'Leary), ArduinoJson 7.x.
- * Placa: "ESP32 Dev Module". Mantén ambos joysticks sueltos al encender: el
- * centro de cada eje se calibra durante setup().
  */
 
 #include <Arduino.h>
@@ -111,10 +104,22 @@ const int ADC_MAX = 4095;
 const int DEADZONE = 150;          // cuentas del ADC alrededor del centro calibrado
 const int CALIBRATION_SAMPLES = 40;
 
+// Shield de manejo girado 90°: el eje físico Y queda como giro y el X como avance.
+// El intercambio se aplica antes de las inversiones; INVERT_JOY_* actúan sobre los ejes ya
+// intercambiados (x = giro, y = avance).
+const bool SWAP_JOY_AXES = true;
+
 // Invertir un eje si el hardware lo lee al revés.
-const bool INVERT_JOY_X = false;
+// Con el shield girado, el Y físico da el giro con el signo opuesto: se invierte para que
+// derecha = positivo.
+const bool INVERT_JOY_X = true;
 const bool INVERT_JOY_Y = false;
+// Joystick de cámara girado 90°: CAM_Y (GPIO33) lee izquierda/derecha y CAM_X (GPIO32)
+// arriba/abajo. El intercambio se aplica antes de las inversiones; INVERT_CAM_* actúan sobre
+// los ejes ya intercambiados (x = pan, y = tilt).
+const bool SWAP_CAM_AXES = true;
 const bool INVERT_CAM_X = false;
+// Con el joystick montado como está, CAM_X ya da el tilt con el signo correcto (arriba = positivo).
 const bool INVERT_CAM_Y = false;
 
 const int SPEED_MIN = 100;
@@ -321,10 +326,18 @@ int scaleAxis(int reading, int center, bool invert) {
 }
 
 void readInputs() {
-  joyX = scaleAxis(analogRead(JOY_X), centerJoyX, INVERT_JOY_X);
-  joyY = scaleAxis(analogRead(JOY_Y), centerJoyY, INVERT_JOY_Y);
-  camPan = scaleAxis(analogRead(CAM_X), centerCamX, INVERT_CAM_X);
-  camTilt = scaleAxis(analogRead(CAM_Y), centerCamY, INVERT_CAM_Y);
+  int rawX = scaleAxis(analogRead(JOY_X), centerJoyX, false);
+  int rawY = scaleAxis(analogRead(JOY_Y), centerJoyY, false);
+  joyX = SWAP_JOY_AXES ? rawY : rawX;
+  joyY = SWAP_JOY_AXES ? rawX : rawY;
+  if (INVERT_JOY_X) joyX = -joyX;
+  if (INVERT_JOY_Y) joyY = -joyY;
+  int rawCamX = scaleAxis(analogRead(CAM_X), centerCamX, false);
+  int rawCamY = scaleAxis(analogRead(CAM_Y), centerCamY, false);
+  camPan = SWAP_CAM_AXES ? rawCamY : rawCamX;
+  camTilt = SWAP_CAM_AXES ? rawCamX : rawCamY;
+  if (INVERT_CAM_X) camPan = -camPan;
+  if (INVERT_CAM_Y) camTilt = -camTilt;
 
   // Mezcla diferencial: x > 0 gira a la derecha (rueda izquierda más rápida).
   long left = constrain(joyY + joyX, -255, 255);

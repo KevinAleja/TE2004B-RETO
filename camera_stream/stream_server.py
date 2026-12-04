@@ -240,6 +240,25 @@ def capture_loop(args, frames, meter, stop):
         stop.wait(backoff)
 
 
+ROTATIONS = {
+    "none": None,
+    "cw": cv2.ROTATE_90_CLOCKWISE,
+    "ccw": cv2.ROTATE_90_COUNTERCLOCKWISE,
+    "180": cv2.ROTATE_180,
+}
+
+
+def orient_frame(frame, rotate):
+    """Corrige la orientación con la que está montada la cámara."""
+    code = ROTATIONS[rotate]
+    return frame if code is None else cv2.rotate(frame, code)
+
+
+def prepare_frame(frame, args):
+    """Orienta y luego redimensiona, para que --stream-width aplique al ancho ya corregido."""
+    return resize_to_width(orient_frame(frame, args.rotate), args.stream_width)
+
+
 def resize_to_width(frame, width):
     if width and frame.shape[1] > width:
         height = round(frame.shape[0] * width / frame.shape[1])
@@ -280,7 +299,7 @@ def compose_loop(frames, scaled, raw_jpegs, meter, args, stop):
         if new_seq == seq:
             continue
         seq = new_seq
-        frame = resize_to_width(frame, args.stream_width)
+        frame = prepare_frame(frame, args)
         scaled.put(frame)
         ok, jpeg = cv2.imencode(".jpg", frame, encode)
         if ok:
@@ -511,6 +530,9 @@ def parse_args(argv=None):
     parser.add_argument("--http-host", default="0.0.0.0")
     parser.add_argument("--http-port", type=int, default=8000)
     parser.add_argument("--stream-width", type=int, default=640, help="Reduce los cuadros más anchos que esto (0 = conservar)")
+    parser.add_argument("--rotate", default="ccw", choices=list(ROTATIONS),
+                        help="Rotación aplicada a cada cuadro; ccw corrige la cámara montada de lado "
+                             "(arriba de la imagen hacia la derecha). Usa none para una webcam o 'test'")
     parser.add_argument("--jpeg-quality", type=int, default=75)
     parser.add_argument("--timeout-ms", type=int, default=5000, help="Timeout de apertura/lectura para fuentes URL")
     parser.add_argument("--min-backoff", type=float, default=1.0, help="Primer retardo de reconexión en segundos")

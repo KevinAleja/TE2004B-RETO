@@ -110,9 +110,13 @@ El HUD muestra:
 - **Cámara**: stream en vivo y estado del servidor de cámara.
 - **Control remoto**: dirección, comandos de motor izquierdo/derecho y velocidad recibidos
   en `equipo1/robot/command` (STOP muestra la tecla de paro en rojo, PATROL muestra
-  "Patrulla"), el joystick de cámara y los eventos "Centrar" de `equipo1/robot/camera`,
+  "Modo autónomo"), el joystick de cámara y los eventos "Centrar" de `equipo1/robot/camera`,
   el estado del control remoto (en línea/fuera de línea, batería, RSSI, bloqueo de paro) de
   `equipo1/robot/remote/status`, y el estado del robot de `equipo1/robot/response`.
+- **Operación** (solo `/ui`): flechas para manejar (mantener presionada; al soltar se detiene),
+  botón PARO, control de velocidad y botón para activar/desactivar el modo autónomo. Publica en
+  `equipo1/robot/command` con `"source":"dashboard"`; el joystick del control remoto sigue
+  teniendo prioridad en cuanto se mueve.
 - **Sensores**: distancia ultrasónica, gas (muestra "Sin datos" hasta que el sensor
   publique `{"sensor":"gas", ...}` en `equipo1/robot/telemetry`) y un aviso de alerta.
 
